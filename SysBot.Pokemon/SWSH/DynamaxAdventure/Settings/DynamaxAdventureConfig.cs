@@ -7,12 +7,8 @@ public class DynamaxAdventureConfig : IBotStateSettings
 {
     public override string ToString() => "Dynamax Adventure Settings";
 
-    // ========== INTERFACE REQUIREMENTS ==========
-
     [Category("General"), Description("When enabled, the screen will be turned off during normal bot loop operation to save power.")]
     public bool ScreenOff { get; set; } = false;
-
-    // ========== ONLINE SETTINGS ==========
 
     [Category("Online"), Description("Failsafe: if a raid is still running this many minutes after it started, close and restart the game so the bot can't stay stuck. Set to 0 to disable.")]
     public int RaidTimeLimitMinutes { get; set; } = 40;
@@ -43,8 +39,6 @@ public class DynamaxAdventureConfig : IBotStateSettings
 
     [Category("Catching"), Description("Ball used to catch the Legendary boss. It is injected automatically so you never run out.")]
     public LairBall BossBall { get; set; } = LairBall.Poke;
-
-    // ========== DISCORD INTEGRATION ==========
 
     [Category("Discord"), Description("Discord channel IDs for raid information logs (boss, code, battles, results). Embeds are posted to every channel listed.")]
     public RemoteControlAccessList RaidInfoChannels { get; set; } = new();

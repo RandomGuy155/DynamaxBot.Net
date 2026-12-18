@@ -20,28 +20,38 @@ public static class PokeDataOffsets
 
     // Lair screen detection (MiscScreen is a main offset).
     public const uint LairMiscScreenOffset = 0x2955BA0;
-    public const ushort LairDmaxScreen = 0x0B8B;
+    public const ushort LairBattleIntroScreen = 0x009D;
+    public const ushort LairLoadingScreen = 0x02FA;
     public const ushort LairBattleMenuScreen = 0x032E;
     public const ushort LairMovesMenuScreen = 0x0387;
     public const ushort LairCatchScreen = 0x03C9;
     public const ushort LairSummaryScreen = 0x048F;
+    public const ushort LairDmaxScreen = 0x0B8B;
+    public const ushort LairDmaxAnimScreen = 0x0D51;
+    public const ushort LairDmaxEndAnimScreen = 0x0D89;
+    public const ushort LairCatchAnimScreen = 0x0DEE;
     public const uint LairPartyP1Offset = 0x886B67C8;
     public const uint LairPartyP2Offset = 0x886BC348;
     public const uint LairPartyP3Offset = 0x886B9588;
     public const uint LairPartyP4Offset = 0x886BF108;
     // PP of the current Pokémon's moves, 0xC apart.
     public const uint LairMove1Offset = 0x840A5B10;
-    // First of the rental Pokemon offered on the rental selection screen. Only holds a valid Pokemon once the raid has started.
+    // First rental Pokémon offered on the rental selection screen. Valid once the raid starts.
     public const uint RentalMon1 = 0x83E93070;
     // Pointer chain from main to the Legendary boss of the current adventure.
     public static readonly long[] LairBossPointer = [0x26365B8, 0x68, 0x78, 0x88, 0xD08, 0x950, 0xD0];
 
     // Pointer chain from main to the ball currently highlighted in the Lair catch menu.
-    // The trailing 0 dereferences the last pointer, so the result is the address of the ball item ID.
+    // The trailing 0 dereferences the last pointer, yielding the address of the ball item ID.
     public static readonly long[] LairBallSelectionPointer = [0x2951270, 0x1D8, 0x818, 0x2B0, 0x2E0, 0x200, 0x0];
+
+    // Main-relative offsets.
     public const uint demageOutputOffset = 0x007E37F0;
     public const uint LairRewards = 0x2977BC0;
-    public const uint LairWait = 0x2566790; //main
+    public const uint LairWait = 0x2566790;
+
+    // Pointer chain from main (LairRewards) to each of the 4 reward Pokémon slots on the final selection screen.
+    public static long[] GetLairResultPointer(int slot) => [LairRewards, 0x1B0, 0x68, 0x58 + (0x08 * slot), 0x58, 0x0];
 
     // 0 when not in a battle or raid, 0x40 or 0x41 otherwise.
     public const uint InBattleRaidOffsetSW = 0x3F128624;

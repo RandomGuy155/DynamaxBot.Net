@@ -179,8 +179,36 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         return data is [1];
     }
 
-    public async Task<bool> IsInLairWait(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairWait, 1, token).ConfigureAwait(false))[0] == 0;
-    public async Task<bool> IsInLairEndList(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairRewards, 1, token).ConfigureAwait(false))[0] != 0;
+    private static readonly IReadOnlyDictionary<ulong, int> LairMainPollOffsets = new Dictionary<ulong, int>
+    {
+        [LairRewards] = 8,
+        [LairMiscScreenOffset] = 2,
+    };
 
-    public async Task<bool> IsLairMiscScreen(ushort value, CancellationToken token) => BitConverter.ToUInt16(await SwitchConnection.ReadBytesMainAsync(LairMiscScreenOffset, 2, token).ConfigureAwait(false), 0) == value;
+    public async Task<bool> IsInLairWait(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairWait, 1, token).ConfigureAwait(false))[0] == 0;
+
+    public async Task<bool> IsInLairEndList(CancellationToken token)
+    {
+        var data = await SwitchConnection.ReadBytesMainAsync(LairRewards, 8, token).ConfigureAwait(false);
+        return data.Length >= 8 && BitConverter.ToUInt64(data, 0) != 0;
+    }
+
+    public async Task<ushort> GetLairMiscScreen(CancellationToken token)
+    {
+        var data = await SwitchConnection.ReadBytesMainAsync(LairMiscScreenOffset, 2, token).ConfigureAwait(false);
+        return data.Length >= 2 ? BitConverter.ToUInt16(data, 0) : (ushort)0;
+    }
+
+    public async Task<bool> IsLairMiscScreen(ushort value, CancellationToken token) => await GetLairMiscScreen(token).ConfigureAwait(false) == value;
+
+    public async Task<(bool InEndList, ushort MiscScreen)> ReadLairMainState(CancellationToken token)
+    {
+        var data = await SwitchConnection.ReadBytesMainMultiAsync(LairMainPollOffsets, token).ConfigureAwait(false);
+        if (data.Length >= 10)
+            return (BitConverter.ToUInt64(data, 0) != 0, BitConverter.ToUInt16(data, 8));
+
+        var inEndList = await IsInLairEndList(token).ConfigureAwait(false);
+        var miscScreen = await GetLairMiscScreen(token).ConfigureAwait(false);
+        return (inEndList, miscScreen);
+    }
 }

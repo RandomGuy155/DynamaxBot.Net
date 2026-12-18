@@ -115,7 +115,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             // 1HKO must never be active online (ban risk), regardless of any setting.
             await EnsureInstantKillDisabled(token).ConfigureAwait(false);
 
-            // Main online loop - continuously wait for raid requests
             var loggedIdle = false;
             while (!token.IsCancellationRequested)
             {
@@ -151,7 +150,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                         Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}");
                         try
                         {
-                            await ExecuteOnlineRaid(nextRaid.RequestedSpecies, token, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid).ConfigureAwait(false);
+                            await ExecuteOnlineRaid(nextRaid.RequestedSpecies, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid, token).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -180,7 +179,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     Log(useCode
                         ? $"Starting coded lobby with {bossType}: {idleBoss}"
                         : $"Starting open lobby (no code) with {bossType}: {idleBoss}");
-                    await ExecuteOnlineRaid(idleBoss, token, useCode, isRandomRaid: true, canReopenOpen).ConfigureAwait(false);
+                    await ExecuteOnlineRaid(idleBoss, useCode, isRandomRaid: true, canReopenOpen, null, token).ConfigureAwait(false);
                 }
             }
         }
@@ -320,25 +319,20 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             Log($"Could not DM {request.UserName} (DMs closed or Discord not connected).");
     }
 
-    private async Task ExecuteOnlineRaid(LairSpecies requestedSpecies, CancellationToken token, bool useCode, bool isRandomRaid = false, bool canReopenOpen = false, MaxLairRaidRequest? request = null)
+    private async Task ExecuteOnlineRaid(LairSpecies requestedSpecies, bool useCode, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
     {
         await NotifyRequester(request, $"Your raid for **{requestedSpecies}** is starting! I'm getting the lobby ready, your code will follow in a moment.").ConfigureAwait(false);
 
-        // Ensure we're online by connecting to the internet FIRST
         await EnsureInstantKillDisabled(token).ConfigureAwait(false);
         await ConnectToInternet(token).ConfigureAwait(false);
-
-        // Inject items
         await InjectRaidItems(token).ConfigureAwait(false);
 
         if (Hub.Config.DynamaxAdventure.ResetLegendaryCaughtFlag)
             await ResetLegendaryCaughtFlags(requestedSpecies, token).ConfigureAwait(false);
 
-        // Return to overworld after connecting to internet
         Log("Returning to overworld...");
         await ReturnToOverworld(token).ConfigureAwait(false);
 
-        // Inject the requested species
         if (requestedSpecies != LairSpecies.None)
         {
             try
@@ -458,8 +452,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             await Task.Delay(1_000, token).ConfigureAwait(false);
         }
 
-        // The lobby wait is over. Give the game 15 seconds to load the rental Pokemon: if they show up the raid is running,
-        // otherwise nobody joined and the lobby is exited (or reopened without a code in RemakeOpen mode for random raids).
+        // Give the game 15 seconds to load the rental Pokémon; otherwise nobody joined
+        // and the lobby is exited (or reopened without a code in RemakeOpen mode for idle raids).
 
         var rental = raidStarted ? null : await ReadUntilPresent(RentalMon1, 15_000, 0_500, BoxFormatSlotSize, token).ConfigureAwait(false);
         if (raidStarted || rental != null || await IsRaidRunning(token).ConfigureAwait(false))
@@ -496,7 +490,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         if (isRandomRaid && canReopenOpen)
         {
             Log($"Reopening {requestedSpecies} with no code...");
-            await ExecuteOnlineRaid(requestedSpecies, token, useCode: false, isRandomRaid: true, canReopenOpen: false).ConfigureAwait(false);
+            await ExecuteOnlineRaid(requestedSpecies, useCode: false, isRandomRaid: true, canReopenOpen: false, null, token).ConfigureAwait(false);
         }
     }
 
@@ -509,6 +503,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         PK8? currentEncounter = null;
         var dynamaxUsed = false;
         var moveChosen = false;
+        ushort lastMiscScreen = 0;
 
         Log("Online raid battle sequence started.");
         await EnsureInstantKillDisabled(token).ConfigureAwait(false);
@@ -517,8 +512,18 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var raidStopwatch = Stopwatch.StartNew();
         var raidLimitMs = Hub.Config.DynamaxAdventure.RaidTimeLimitMinutes * 60_000L;
 
-        while (!lost && !token.IsCancellationRequested && !await IsInLairEndList(token).ConfigureAwait(false))
+        while (!lost && !token.IsCancellationRequested)
         {
+            var (inEndList, miscScreen) = await ReadLairMainState(token).ConfigureAwait(false);
+            if (inEndList)
+                break;
+
+            if (miscScreen != lastMiscScreen)
+            {
+                lastMiscScreen = miscScreen;
+                battleStopwatch.Restart();
+            }
+
             if (raidLimitMs > 0 && raidStopwatch.ElapsedMilliseconds > raidLimitMs)
             {
                 Log($"The raid has been running for over {Hub.Config.DynamaxAdventure.RaidTimeLimitMinutes} minutes. Restarting the game to avoid getting stuck.");
@@ -526,7 +531,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 return;
             }
 
-            if (inBattle && await IsLairMiscScreen(LairSummaryScreen, token).ConfigureAwait(false))
+            if (inBattle && miscScreen == LairSummaryScreen)
             {
                 // A player left, so the forced move timer is gone and the game can stay on the summary.
                 // Press B until the main battle menu (Fight / Pokemon / Bag / Run) is showing, then open Fight.
@@ -559,7 +564,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 continue;
             }
 
-            if (await IsLairMiscScreen(LairCatchScreen, token).ConfigureAwait(false))
+            if (miscScreen == LairCatchScreen)
             {
                 await HandleOnlineCatch(raidCount, currentEncounter, token).ConfigureAwait(false);
                 battleStopwatch.Restart();
@@ -567,7 +572,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             }
 
             // Check for Dynamax before the A presses below can skip past the prompt.
-            if (inBattle && Hub.Config.DynamaxAdventure.UseDynamax && !dynamaxUsed && await TryDynamax(token).ConfigureAwait(false))
+            if (inBattle && Hub.Config.DynamaxAdventure.UseDynamax && !dynamaxUsed && miscScreen == LairDmaxScreen && await TryDynamax(token).ConfigureAwait(false))
             {
                 dynamaxUsed = true;
                 battleStopwatch.Restart();
@@ -576,7 +581,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
             if (Hub.Config.DynamaxAdventure.SmartMoveSelection)
             {
-                if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+                if (miscScreen == LairMovesMenuScreen)
                 {
                     if (!moveChosen)
                     {
@@ -632,9 +637,11 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 raidCount++;
                 battleStopwatch.Restart();
             }
-            else if (nowInBattle && inBattle && battleStopwatch.ElapsedMilliseconds > 20_000)
+            else if (nowInBattle && inBattle
+                && miscScreen is not (LairDmaxAnimScreen or LairCatchAnimScreen or LairBattleIntroScreen or LairDmaxEndAnimScreen)
+                && battleStopwatch.ElapsedMilliseconds > 25_000)
             {
-                Log("Stuck in battle, trying to change move.");
+                Log($"Stuck in battle (screen 0x{miscScreen:X4}), trying to change move.");
                 for (int j = 0; j < 50; j++)
                     await Click(B, 0_100, token).ConfigureAwait(false);
                 // B backs out of the move selection: A reopens the move menu, Down changes the move, A picks it
@@ -661,13 +668,19 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             var selection = 0;
             PK8? shinyReward = null;
+            var shinyIsLegendary = false;
             for (int i = 0; i < 4; i++)
             {
                 var result = await ReadLairResult(i, token).ConfigureAwait(false);
-                if (result != null && result.IsShiny)
+                if (result == null || !result.IsShiny)
+                    continue;
+
+                var isLegendary = result.Species != 0 && Enum.IsDefined((LairSpecies)result.Species);
+                if (shinyReward == null || (isLegendary && !shinyIsLegendary))
                 {
                     selection = i + 1;
                     shinyReward = result;
+                    shinyIsLegendary = isLegendary;
                 }
             }
             completedAdventures++;
@@ -707,7 +720,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task ReturnToOverworldAfterRewardAsync(CancellationToken token)
     {
-        await Task.Delay(1_500, token).ConfigureAwait(false);
+        await Task.Delay(2_500, token).ConfigureAwait(false);
         await Click(B, 1_000, token).ConfigureAwait(false);
         for (var i = 0; i < 30 && !token.IsCancellationRequested && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); i++)
             await Click(A, 1_000, token).ConfigureAwait(false);
@@ -755,17 +768,36 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     // The Dynamax band animation only shows up on the battle menu when Dynamax can be used.
     private async Task<bool> TryDynamax(CancellationToken token)
     {
-        if (!await IsLairMiscScreen(LairDmaxScreen, token).ConfigureAwait(false))
-            return false;
+        // Wait for the Dynamax band animation to finish and return to the battle menu.
+        var ready = false;
+        for (var waited = 0; waited < 6_000 && !token.IsCancellationRequested; waited += 250)
+        {
+            if (await IsLairMiscScreen(LairBattleMenuScreen, token).ConfigureAwait(false))
+            {
+                ready = true;
+                break;
+            }
+            await Task.Delay(250, token).ConfigureAwait(false);
+        }
 
-        // Let the animation finish and make sure we are back on the battle menu.
-        await Task.Delay(2_000, token).ConfigureAwait(false);
-        if (!await IsLairMiscScreen(LairBattleMenuScreen, token).ConfigureAwait(false))
+        if (!ready)
             return false;
 
         Log("Dynamax available. Dynamaxing...");
-        await Click(A, 1_000, token).ConfigureAwait(false);
-        if (!await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+        await Click(A, 0_500, token).ConfigureAwait(false);
+
+        var movesOpen = false;
+        for (var waited = 0; waited < 2_500 && !token.IsCancellationRequested; waited += 250)
+        {
+            if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+            {
+                movesOpen = true;
+                break;
+            }
+            await Task.Delay(250, token).ConfigureAwait(false);
+        }
+
+        if (!movesOpen)
         {
             Log("Move menu did not open, skipping Dynamax this turn.");
             return false;
@@ -912,11 +944,20 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             var ball = isBoss ? settings.BossBall : settings.LairBall;
             await SelectLairBall(ball, token).ConfigureAwait(false);
             Log($"Catching {(isBoss ? "Legendary" : "encounter")} {name} with a {ball} Ball...");
-            await Task.Delay(isBoss ? 35_000 : 25_000, token).ConfigureAwait(false);
+
+            // Wait for the catch animation and battle exit to finish.
+            await Task.Delay(3_000, token).ConfigureAwait(false);
+            for (var waited = 0; waited < 60_000 && !token.IsCancellationRequested; waited += 500)
+            {
+                if (!await IsInBattle(token).ConfigureAwait(false) || await IsInLairEndList(token).ConfigureAwait(false))
+                    break;
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
 
             if (!isBoss)
             {
-                // Down declines swapping the caught Pokémon in, A confirms the choice.
+                // Wait for the post-catch swap prompt to become interactive after battle exit.
+                await Task.Delay(4_500, token).ConfigureAwait(false);
                 if (!upgrade)
                     await Click(DDOWN, 1_000, token).ConfigureAwait(false);
                 await Click(A, 1_000, token).ConfigureAwait(false);
@@ -927,6 +968,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             await Click(DDOWN, 1_000, token).ConfigureAwait(false);
             await Click(A, 1_000, token).ConfigureAwait(false);
+            for (var waited = 0; waited < 15_000 && !token.IsCancellationRequested; waited += 500)
+            {
+                if (!await IsInBattle(token).ConfigureAwait(false))
+                    break;
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
             Log($"Defeated {name}.");
         }
     }
@@ -951,7 +998,16 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         Log($"Selecting {ball} Ball...");
         await Click(A, 0_500, token).ConfigureAwait(false);
 
-        var (valid, address) = await ValidatePointerAll(LairBallSelectionPointer, token).ConfigureAwait(false);
+        var valid = false;
+        ulong address = 0;
+        for (var attempt = 0; attempt < 12 && !token.IsCancellationRequested; attempt++)
+        {
+            (valid, address) = await ValidatePointerAll(LairBallSelectionPointer, token).ConfigureAwait(false);
+            if (valid)
+                break;
+            await Task.Delay(0_200, token).ConfigureAwait(false);
+        }
+
         if (!valid)
         {
             Log("Could not read the selected ball, using the ball that is currently highlighted.");
@@ -1094,8 +1150,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task<PK8?> ReadLairResult(int slot, CancellationToken token)
     {
-        long[] pointer = [0x28F4060, 0x1B0, 0x68, 0x58 + (0x08 * slot), 0x58, 0x0];
-        var pkm = await ReadUntilPresentPointer(pointer, 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+        var pkm = await ReadUntilPresentPointer(GetLairResultPointer(slot), 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
         return pkm is { Species: not 0 } ? pkm : null;
     }
 
