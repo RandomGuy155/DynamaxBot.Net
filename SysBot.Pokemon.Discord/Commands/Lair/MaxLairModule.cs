@@ -85,13 +85,14 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             var estimate = position == 1 && raidManager.CurrentRaid == null
                 ? "Next up (~1-3 minutes)"
                 : $"~{position * 15}-{position * 25} minutes";
+            var speciesName = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
             var imageUrl = GetPokemonImageUrl(requestedSpecies);
 
             var embed = new EmbedBuilder()
                 .WithTitle("Raid Request Confirmed")
                 .WithColor(Color.Green)
                 .WithThumbnailUrl(imageUrl)
-                .AddField("Species", requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString(), false)
+                .AddField("Species", speciesName, false)
                 .AddField("Requested By", Context.User.Mention, false)
                 .AddField("Queue Position", $"{position}", true)
                 .AddField("Estimated Wait", estimate, true)
@@ -100,6 +101,20 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 .Build();
 
             await RespondAsync(embed: embed).ConfigureAwait(false);
+
+            try
+            {
+                await Context.User.SendMessageAsync(
+                    $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}). I'll DM you your raid code when your lobby is ready!"
+                ).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                await FollowupAsync(
+                    "I couldn't send you a DM — please enable DMs from server members so I can send your raid code when it's your turn.",
+                    ephemeral: true
+                ).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
