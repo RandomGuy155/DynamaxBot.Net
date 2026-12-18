@@ -503,6 +503,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         PK8? currentEncounter = null;
         var dynamaxUsed = false;
         var moveChosen = false;
+        var adventureStartLogged = false;
         ushort lastMiscScreen = 0;
 
         Log("Online raid battle sequence started.");
@@ -514,9 +515,23 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         while (!lost && !token.IsCancellationRequested)
         {
-            var (inEndList, miscScreen) = await ReadLairMainState(token).ConfigureAwait(false);
+            var (inEndList, miscScreen, onRouteMap) = await ReadLairMainState(token).ConfigureAwait(false);
             if (inEndList)
                 break;
+
+            if (!adventureStartLogged && raidCount == 1 && onRouteMap)
+            {
+                adventureStartLogged = true;
+                // Wait for the route map to finish panning up to the boss silhouette at the top.
+                await Task.Delay(6_000, token).ConfigureAwait(false);
+                var adventureShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+                var bossName = requestedSpecies != LairSpecies.None
+                    ? requestedSpecies.ToString()
+                    : (await ReadLairBoss(token).ConfigureAwait(false) is { Species: not 0 } boss ? ((Species)boss.Species).ToString() : "Random");
+                await GetOrCreateRaidManager().LogAdventureStartToDiscordAsync(bossName, adventureShot, hostName).ConfigureAwait(false);
+                battleStopwatch.Restart();
+                continue;
+            }
 
             if (miscScreen != lastMiscScreen)
             {

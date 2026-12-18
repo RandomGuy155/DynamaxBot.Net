@@ -17,6 +17,7 @@ public sealed class MaxLairRaidManager
 
     // Discord logger callbacks with screenshot support
     private Func<string, string, byte[]?, string?, Task>? _discordLogAction;
+    private Func<string, byte[]?, string?, Task>? _adventureStartLogAction;
     private Func<int, string, byte[]?, Task>? _battleLogAction;
     private Func<string, string, byte[]?, byte[], string, Task>? _shinyLogAction;
 
@@ -36,6 +37,7 @@ public sealed class MaxLairRaidManager
     public MaxLairRaidRequest? CurrentRaid { get; private set; }
     public bool HasDiscordLogger => _discordLogAction != null;
 
+    public void SetAdventureStartLogger(Func<string, byte[]?, string?, Task> action) => _adventureStartLogAction = action;
     public void SetBattleLogger(Func<int, string, byte[]?, Task> action) => _battleLogAction = action;
     public void SetShinyLogger(Func<string, string, byte[]?, byte[], string, Task> action) => _shinyLogAction = action;
     public void SetUserNotifier(Func<ulong, string, Task> action) => _userNotifyAction = action;
@@ -58,6 +60,21 @@ public sealed class MaxLairRaidManager
         {
             Debug.WriteLine($"User notify error: {ex.Message}");
             return false;
+        }
+    }
+
+    public async Task LogAdventureStartToDiscordAsync(string bossName, byte[]? screenshot = null, string? hostName = null)
+    {
+        if (_adventureStartLogAction == null)
+            return;
+
+        try
+        {
+            await _adventureStartLogAction(bossName, screenshot, hostName).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Adventure start logging error: {ex.Message}");
         }
     }
 

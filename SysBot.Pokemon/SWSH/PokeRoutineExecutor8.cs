@@ -183,9 +183,16 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
     {
         [LairRewards] = 8,
         [LairMiscScreenOffset] = 2,
+        [LairRouteMap] = 8,
     };
 
     public async Task<bool> IsInLairWait(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairWait, 1, token).ConfigureAwait(false))[0] == 0;
+
+    public async Task<bool> IsOnLairRouteMap(CancellationToken token)
+    {
+        var data = await SwitchConnection.ReadBytesMainAsync(LairRouteMap, 8, token).ConfigureAwait(false);
+        return data.Length >= 8 && BitConverter.ToUInt64(data, 0) != 0;
+    }
 
     public async Task<bool> IsInLairEndList(CancellationToken token)
     {
@@ -201,14 +208,15 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
 
     public async Task<bool> IsLairMiscScreen(ushort value, CancellationToken token) => await GetLairMiscScreen(token).ConfigureAwait(false) == value;
 
-    public async Task<(bool InEndList, ushort MiscScreen)> ReadLairMainState(CancellationToken token)
+    public async Task<(bool InEndList, ushort MiscScreen, bool OnRouteMap)> ReadLairMainState(CancellationToken token)
     {
         var data = await SwitchConnection.ReadBytesMainMultiAsync(LairMainPollOffsets, token).ConfigureAwait(false);
-        if (data.Length >= 10)
-            return (BitConverter.ToUInt64(data, 0) != 0, BitConverter.ToUInt16(data, 8));
+        if (data.Length >= 18)
+            return (BitConverter.ToUInt64(data, 0) != 0, BitConverter.ToUInt16(data, 8), BitConverter.ToUInt64(data, 10) != 0);
 
         var inEndList = await IsInLairEndList(token).ConfigureAwait(false);
         var miscScreen = await GetLairMiscScreen(token).ConfigureAwait(false);
-        return (inEndList, miscScreen);
+        var onRouteMap = await IsOnLairRouteMap(token).ConfigureAwait(false);
+        return (inEndList, miscScreen, onRouteMap);
     }
 }

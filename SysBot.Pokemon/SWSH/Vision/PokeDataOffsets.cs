@@ -47,6 +47,7 @@ public static class PokeDataOffsets
 
     // Main-relative offsets.
     public const uint demageOutputOffset = 0x007E37F0;
+    public const uint LairRouteMap = 0x2977BA8;
     public const uint LairRewards = 0x2977BC0;
     public const uint LairWait = 0x2566790;
 

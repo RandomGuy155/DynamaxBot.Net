@@ -138,6 +138,56 @@ public sealed class MaxLairDiscordLogger
     }
 
     /// <summary>
+    /// Log adventure start once players have joined and the lobby closes.
+    /// </summary>
+    public async Task LogAdventureStartAsync(string bossName, byte[]? screenshot = null, string? hostName = null)
+    {
+        try
+        {
+            var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
+            if (channels.Count == 0)
+                return;
+
+            var requester = DynamaxAdventureBot.GetOrCreateRaidManager().CurrentRaid?.UserName;
+            var title = string.IsNullOrWhiteSpace(requester) ? "Dynamax Adventure Started!" : $"{requester}'s Adventure Started!";
+            var hasShot = screenshot is { Length: > 0 };
+
+            var embedBuilder = new EmbedBuilder()
+                .WithTitle(title)
+                .WithColor(Color.Green)
+                .AddField("Boss Pokemon", bossName, true);
+
+            if (!string.IsNullOrEmpty(hostName))
+                embedBuilder.AddField("Host", hostName, true);
+
+            embedBuilder
+                .AddField("Status", "Lobby closed — adventure is underway!", false)
+                .WithTimestamp(DateTimeOffset.UtcNow);
+
+            if (hasShot)
+                embedBuilder.WithImageUrl("attachment://adventure_start.jpg");
+
+            var embed = embedBuilder.Build();
+            foreach (var channel in channels)
+            {
+                if (hasShot)
+                {
+                    await using var stream = new MemoryStream(screenshot!);
+                    await channel.SendFileAsync(stream, "adventure_start.jpg", embed: embed).ConfigureAwait(false);
+                }
+                else
+                {
+                    await channel.SendMessageAsync(embed: embed).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+        }
+    }
+
+    /// <summary>
     /// Log battle start with screenshot.
     /// </summary>
     public async Task LogBattleStartAsync(int battleNumber, string pokemonSpecies, byte[]? battleScreenshot = null)
