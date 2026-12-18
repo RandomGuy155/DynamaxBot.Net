@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Discord;
 using Discord.WebSocket;
+using SysBot.Base;
 
 namespace SysBot.Pokemon.Discord;
 
@@ -18,27 +19,31 @@ public sealed class MaxLairDiscordLogger
     private static readonly string ShinyCountPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shiny_count.txt");
 
     private readonly DiscordSocketClient _client;
-    private readonly RemoteControlAccessList _raidInfoChannels;
-    private readonly RemoteControlAccessList _shinyResultsChannels;
+    private readonly DynamaxAdventureConfig _config;
 
-    public MaxLairDiscordLogger(DiscordSocketClient client, RemoteControlAccessList raidInfoChannels, RemoteControlAccessList shinyResultsChannels)
+    public MaxLairDiscordLogger(DiscordSocketClient client, DynamaxAdventureConfig config)
     {
         _client = client;
-        _raidInfoChannels = raidInfoChannels;
-        _shinyResultsChannels = shinyResultsChannels;
+        _config = config;
         EnsureShinyCountFile();
     }
 
-    private List<ITextChannel> GetChannels(RemoteControlAccessList? list)
+    private async Task<List<IMessageChannel>> GetChannelsAsync(RemoteControlAccessList? list)
     {
         if (list is null || list.List.Count == 0)
             return [];
 
-        List<ITextChannel> result = new(list.List.Count);
+        List<IMessageChannel> result = new(list.List.Count);
         foreach (var entry in list.List)
         {
-            if (entry.ID != 0 && _client.GetChannel(entry.ID) is ITextChannel channel)
-                result.Add(channel);
+            if (entry.ID == 0)
+                continue;
+
+            var channel = _client.GetChannel(entry.ID) ?? await _client.GetChannelAsync(entry.ID).ConfigureAwait(false);
+            if (channel is IMessageChannel messageChannel)
+                result.Add(messageChannel);
+            else
+                LogUtil.LogError($"Could not resolve Discord channel {entry.ID} ({entry.Name}).", nameof(MaxLairDiscordLogger));
         }
         return result;
     }
@@ -87,7 +92,7 @@ public sealed class MaxLairDiscordLogger
     {
         try
         {
-            var channels = GetChannels(_raidInfoChannels);
+            var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
 
@@ -129,7 +134,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Discord logging error: {ex.Message}");
+            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
@@ -140,7 +145,7 @@ public sealed class MaxLairDiscordLogger
     {
         try
         {
-            var channels = GetChannels(_raidInfoChannels);
+            var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
 
@@ -172,7 +177,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Discord logging error: {ex.Message}");
+            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
@@ -184,7 +189,7 @@ public sealed class MaxLairDiscordLogger
         try
         {
             var totalShinies = IncrementShinyCount();
-            var channels = GetChannels(_shinyResultsChannels);
+            var channels = await GetChannelsAsync(_config.ShinyResultsChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
 
@@ -222,7 +227,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Discord logging error: {ex.Message}");
+            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 }
