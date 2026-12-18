@@ -1,0 +1,186 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using PKHeX.Core;
+using SysBot.Base;
+using static SysBot.Base.SwitchButton;
+using static SysBot.Pokemon.PokeDataOffsets;
+
+namespace SysBot.Pokemon;
+
+/// <summary>
+/// Executor for SW/SH games.
+/// </summary>
+public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecutor<PK8>(cfg)
+{
+    public override Task<PK8> ReadPokemon(ulong offset, CancellationToken token) => ReadPokemon(offset, BoxFormatSlotSize, token);
+
+    public override async Task<PK8> ReadPokemon(ulong offset, int size, CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync((uint)offset, size, token).ConfigureAwait(false);
+        return new PK8(data);
+    }
+
+    public override async Task<PK8> ReadPokemonPointer(IEnumerable<long> jumps, int size, CancellationToken token)
+    {
+        var (valid, offset) = await ValidatePointerAll(jumps, token).ConfigureAwait(false);
+        if (!valid)
+            return new PK8();
+        var data = await SwitchConnection.ReadBytesAbsoluteAsync(offset, size, token).ConfigureAwait(false);
+        return new PK8(data);
+    }
+
+    public async Task<SAV8SWSH> IdentifyTrainer(CancellationToken token)
+    {
+        // Check if botbase is on the correct version or later.
+        await VerifyBotbaseVersion(token).ConfigureAwait(false);
+
+        // Check title so we can warn if mode is incorrect.
+        string title = await SwitchConnection.GetTitleID(token).ConfigureAwait(false);
+        if (title is not (SwordID or ShieldID))
+            throw new Exception($"{title} is not a valid SWSH title. Is your mode correct?");
+
+        // Verify the game version.
+        var gameVersion = await SwitchConnection.GetGameInfo("version", token).ConfigureAwait(false);
+        if (!gameVersion.Equals(SWSHGameVersion, StringComparison.Ordinal))
+            throw new Exception($"Game version is not supported. Expected version {SWSHGameVersion}, and current game version is {gameVersion}.");
+
+        Log("Grabbing trainer data of host console...");
+        var sav = await GetFakeTrainerSAV(token).ConfigureAwait(false);
+        InitSaveData(sav);
+
+        if (!IsValidTrainerData())
+        {
+            await CheckForRAMShiftingApps(token).ConfigureAwait(false);
+            throw new Exception("Refer to the SysBot.NET wiki (https://github.com/kwsch/SysBot.NET/wiki/Troubleshooting) for more information.");
+        }
+
+        if (await GetTextSpeed(token).ConfigureAwait(false) < TextSpeedOption.Fast)
+            throw new Exception("Text speed should be set to FAST. Fix this for correct operation.");
+
+        return sav;
+    }
+
+    public async Task InitializeHardware(IBotStateSettings settings, CancellationToken token)
+    {
+        Log("Detaching on startup.");
+        await DetachController(token).ConfigureAwait(false);
+        if (settings.ScreenOff)
+        {
+            Log("Turning off screen.");
+            await SetScreen(ScreenState.Off, token).ConfigureAwait(false);
+        }
+    }
+
+    public async Task CleanExit(IBotStateSettings settings, CancellationToken token)
+    {
+        if (settings.ScreenOff)
+        {
+            Log("Turning on screen.");
+            await SetScreen(ScreenState.On, token).ConfigureAwait(false);
+        }
+        Log("Detaching controllers on routine exit.");
+        await DetachController(token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Identifies the trainer information and loads the current runtime language.
+    /// </summary>
+    private async Task<SAV8SWSH> GetFakeTrainerSAV(CancellationToken token)
+    {
+        var sav = new SAV8SWSH();
+        var info = sav.MyStatus;
+        var read = await Connection.ReadBytesAsync(TrainerDataOffset, TrainerDataLength, token).ConfigureAwait(false);
+        read.CopyTo(info.Data);
+        return sav;
+    }
+
+    public async Task CloseGame(PokeBotHubConfig config, CancellationToken token)
+    {
+        var timing = config.Timings;
+        // Close out of the game
+        await Click(HOME, 2_000 + timing.ExtraTimeReturnHome, token).ConfigureAwait(false);
+        await Click(X, 1_000, token).ConfigureAwait(false);
+        await Click(A, 5_000 + timing.ExtraTimeCloseGame, token).ConfigureAwait(false);
+        Log("Closed out of the game!");
+    }
+
+    public async Task StartGame(PokeBotHubConfig config, CancellationToken token)
+    {
+        var timing = config.Timings;
+        // Open game.
+        await Click(A, 1_000 + timing.ExtraTimeLoadProfile, token).ConfigureAwait(false);
+        // Menus here can go in the order: Update Prompt -> Profile -> DLC check -> Unable to use DLC.
+        //  The user can optionally turn on the setting if they know of a breaking system update incoming.
+        if (timing.AvoidSystemUpdate)
+        {
+            await Click(DUP, 0_600, token).ConfigureAwait(false);
+            await Click(A, 1_000 + timing.ExtraTimeLoadProfile, token).ConfigureAwait(false);
+        }
+
+        await Click(A, 1_000 + timing.ExtraTimeCheckDLC, token).ConfigureAwait(false);
+        // If they have DLC on the system and can't use it, requires an UP + A to start the game.
+        // Should be harmless otherwise since they'll be in loading screen.
+        await Click(DUP, 0_600, token).ConfigureAwait(false);
+        await Click(A, 0_600, token).ConfigureAwait(false);
+
+        Log("Restarting the game!");
+
+        // Switch Logo lag, skip cutscene, game load screen
+        await Task.Delay(10_000 + timing.ExtraTimeLoadGame, token).ConfigureAwait(false);
+
+        for (int i = 0; i < 4; i++)
+            await Click(A, 1_000, token).ConfigureAwait(false);
+
+        var timer = 60_000;
+        while (!await IsOnOverworld(config, token).ConfigureAwait(false) && !await IsInBattle(token).ConfigureAwait(false))
+        {
+            await Task.Delay(0_200, token).ConfigureAwait(false);
+            timer -= 0_250;
+            // We haven't made it back to overworld after a minute, so press A every 6 seconds hoping to restart the game.
+            // Don't risk it if hub is set to avoid updates.
+            if (timer <= 0 && !timing.AvoidSystemUpdate)
+            {
+                Log("Still not in the game, initiating rescue protocol!");
+                while (!await IsOnOverworld(config, token).ConfigureAwait(false) && !await IsInBattle(token).ConfigureAwait(false))
+                    await Click(A, 6_000, token).ConfigureAwait(false);
+                break;
+            }
+        }
+
+        Log("Back in the overworld!");
+    }
+
+    public async Task<bool> IsInBattle(CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(Version == GameVersion.SH ? InBattleRaidOffsetSH : InBattleRaidOffsetSW, 1, token).ConfigureAwait(false);
+        return data[0] == (Version == GameVersion.SH ? 0x40 : 0x41);
+    }
+
+    public async Task<bool> IsOnOverworld(PokeBotHubConfig config, CancellationToken token) => config.ScreenDetection switch
+    {
+        // Uses CurrentScreenOffset and compares the value to CurrentScreen_Overworld.
+        ScreenDetectionMode.Original => BitConverter.ToUInt32(await Connection.ReadBytesAsync(CurrentScreenOffset, 4, token).ConfigureAwait(false), 0) is CurrentScreen_Overworld1 or CurrentScreen_Overworld2,
+        // Uses an appropriate OverworldOffset for the console language.
+        ScreenDetectionMode.ConsoleLanguageSpecific => (await Connection.ReadBytesAsync(GetOverworldOffset(config.ConsoleLanguage), 1, token).ConfigureAwait(false))[0] == 1,
+        _ => false,
+    };
+
+    public async Task<TextSpeedOption> GetTextSpeed(CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(TextSpeedOffset, 1, token).ConfigureAwait(false);
+        return (TextSpeedOption)(data[0] & 3);
+    }
+
+    public async Task<bool> IsGameConnectedToYComm(CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(IsConnectedOffset, 1, token).ConfigureAwait(false);
+        return data is [1];
+    }
+
+    public async Task<bool> IsInLairWait(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairWait, 1, token).ConfigureAwait(false))[0] == 0;
+    public async Task<bool> IsInLairEndList(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairRewards, 1, token).ConfigureAwait(false))[0] != 0;
+
+    public async Task<bool> IsLairMiscScreen(ushort value, CancellationToken token) => BitConverter.ToUInt16(await SwitchConnection.ReadBytesMainAsync(LairMiscScreenOffset, 2, token).ConfigureAwait(false), 0) == value;
+}

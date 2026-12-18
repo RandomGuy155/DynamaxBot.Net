@@ -1,0 +1,1107 @@
+﻿using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PKHeX.Core;
+using SysBot.Base;
+using static SysBot.Base.SwitchButton;
+using static SysBot.Base.SwitchStick;
+using static SysBot.Pokemon.PokeDataOffsets;
+
+namespace SysBot.Pokemon;
+
+public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) : PokeRoutineExecutor8(cfg)
+{
+    private static readonly LairSpecies[] RandomBosses = [.. Enum.GetValues<LairSpecies>().Where(x => x != LairSpecies.None)];
+    private static readonly byte[] ZeroByte = [0];
+    private static readonly uint[] PartnerPartyOffsets = [LairPartyP2Offset, LairPartyP3Offset, LairPartyP4Offset];
+
+    // Order of the caught flags in memory (one byte per boss, 0x38 apart).
+    private static readonly LairSpecies[] LairFlagOrder =
+    [
+        LairSpecies.Zapdos, LairSpecies.Moltres, LairSpecies.Articuno, LairSpecies.Mewtwo, LairSpecies.Suicune,
+        LairSpecies.Entei, LairSpecies.Raikou, LairSpecies.Lugia, LairSpecies.HoOh, LairSpecies.Latias,
+        LairSpecies.Latios, LairSpecies.Groudon, LairSpecies.Kyogre, LairSpecies.Rayquaza, LairSpecies.Uxie,
+        LairSpecies.Azelf, LairSpecies.Mesprit, LairSpecies.Dialga, LairSpecies.Palkia, LairSpecies.Giratina,
+        LairSpecies.Heatran, LairSpecies.Cresselia, LairSpecies.Tornadus, LairSpecies.Thundurus, LairSpecies.Landorus,
+        LairSpecies.Reshiram, LairSpecies.Zekrom, LairSpecies.Kyurem, LairSpecies.Xerneas, LairSpecies.Yveltal,
+        LairSpecies.Zygarde, LairSpecies.TapuKoko, LairSpecies.TapuLele, LairSpecies.TapuBulu, LairSpecies.TapuFini,
+        LairSpecies.Solgaleo, LairSpecies.Lunala, LairSpecies.Necrozma, LairSpecies.Nihilego, LairSpecies.Buzzwole,
+        LairSpecies.Pheromosa, LairSpecies.Xurkitree, LairSpecies.Kartana, LairSpecies.Celesteela, LairSpecies.Guzzlord,
+        LairSpecies.Blacephalon, LairSpecies.Stakataka,
+    ];
+
+    private static MaxLairRaidManager? _raidManager;
+
+    private readonly PokeRaidHub<PK8> Hub = hub;
+    private readonly LairMoveData lairMoves = new();
+
+    private int completedAdventures;
+    private string hostName = string.Empty;
+    private string raidCode = string.Empty;
+    private uint? speciesSelectorOffset;
+
+    // Cursor position in the move menu, remaining Dynamax turns, the move that could not be used
+    // last turn and the lead's encryption constant, all tracked per battle.
+    private int moveCursor;
+    private int dmaxTurnsLeft;
+    private int stuckMove = -1;
+    private uint lastPlayerEc;
+    private PK8? lairBoss;
+    private LairSpecies currentIdleBoss = LairSpecies.None;
+    private LairSpecies lastConfiguredStartingBoss = LairSpecies.None;
+    private bool usedConfiguredStartingBoss;
+
+    private const uint StandardDamage = 0x7900E808;
+    private const uint AlteredDamage = 0x7900E81F;
+
+    public static MaxLairRaidManager GetOrCreateRaidManager() => _raidManager ??= new MaxLairRaidManager();
+
+    public override async Task MainLoop(CancellationToken token)
+    {
+        Log("Identifying trainer data of the host console.");
+        var trainer = await IdentifyTrainer(token).ConfigureAwait(false);
+        hostName = trainer.OT;
+
+        try
+        {
+            await InitializeHardware(Hub.Config.DynamaxAdventure, token).ConfigureAwait(false);
+            Log("Starting main Max Lair Online loop.");
+            Config.IterateNextRoutine();
+
+            await ResetStick(token).ConfigureAwait(false);
+            await OnlineLairLoop(token).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Log(e.Message);
+        }
+
+        Log($"Ending {nameof(DynamaxAdventureBot)} loop.");
+        await HardStop().ConfigureAwait(false);
+    }
+
+    private Task ResetStick(CancellationToken token) => SetStick(LEFT, 0, 0, 0_500, token);
+
+    private async Task<uint?> DetectSpeciesSelectorOffsetAsync(CancellationToken token)
+    {
+        var try1 = await Connection.ReadBytesAsync(LairSpeciesSelector, 2, token).ConfigureAwait(false);
+        var val1 = BinaryPrimitives.ReadInt16LittleEndian(try1);
+        if (Enum.IsDefined((LairSpecies)(ushort)val1))
+            return LairSpeciesSelector;
+
+        var try2 = await Connection.ReadBytesAsync(LairSpeciesSelector2, 2, token).ConfigureAwait(false);
+        var val2 = BinaryPrimitives.ReadInt16LittleEndian(try2);
+        return Enum.IsDefined((LairSpecies)(ushort)val2) ? LairSpeciesSelector2 : null;
+    }
+
+    private async Task OnlineLairLoop(CancellationToken token)
+    {
+        var manager = GetOrCreateRaidManager();
+
+        Log("Max Lair Online mode activated. Waiting for raid requests...");
+        manager.SetOnlineStatus(true);
+        currentIdleBoss = LairSpecies.None;
+        lastConfiguredStartingBoss = LairSpecies.None;
+        usedConfiguredStartingBoss = false;
+
+        try
+        {
+            speciesSelectorOffset = await DetectSpeciesSelectorOffsetAsync(token).ConfigureAwait(false);
+
+            // 1HKO must never be active online (ban risk), regardless of any setting.
+            await EnsureInstantKillDisabled(token).ConfigureAwait(false);
+
+            // Main online loop - continuously wait for raid requests
+            var loggedIdle = false;
+            while (!token.IsCancellationRequested)
+            {
+                if (Config.NextRoutineType == PokeRoutineType.Idle)
+                {
+                    Config.IterateNextRoutine();
+                    manager.SetOnlineStatus(false);
+                    Log("Bot is idle. Waiting to resume...");
+                    while (!token.IsCancellationRequested && Config.NextRoutineType == PokeRoutineType.Idle)
+                        await Task.Delay(1_000, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested)
+                        break;
+                    Config.IterateNextRoutine();
+                    manager.SetOnlineStatus(true);
+                    Log("Bot resumed.");
+                    continue;
+                }
+
+                // A raid may already be running (for example we got pulled into another lobby). Finish it instead of hosting on top of it.
+                if (await IsRaidRunning(token).ConfigureAwait(false))
+                {
+                    Log("A raid is already running. Playing it out before hosting another lobby.");
+                    await PlayOnlineRaid(LairSpecies.None, isRandomRaid: true, canReopenOpen: false, null, token).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (manager.QueueCount > 0)
+                {
+                    loggedIdle = false;
+                    var nextRaid = manager.GetNextRaid();
+                    if (nextRaid != null)
+                    {
+                        Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}");
+                        try
+                        {
+                            await ExecuteOnlineRaid(nextRaid.RequestedSpecies, token, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            manager.ClearCurrentRaid();
+                        }
+                    }
+                }
+                else
+                {
+                    var settings = Hub.Config.DynamaxAdventure;
+                    var idleBoss = SelectIdleBoss(out var isConfiguredStartingBoss);
+                    if (!loggedIdle)
+                    {
+                        Log(settings.KeepHostingBoss
+                            ? $"No requests queued. Keep-hosting {idleBoss} lobbies until a request comes in..."
+                            : "No requests queued. Running idle boss lobbies until a request comes in...");
+                        loggedIdle = true;
+                    }
+
+                    var mode = settings.LobbyMode;
+                    var useCode = mode is LairLobbyMode.RaidAlwaysCoded or LairLobbyMode.RemakeOpen;
+                    var canReopenOpen = mode == LairLobbyMode.RemakeOpen;
+                    var bossType = isConfiguredStartingBoss
+                        ? "starting boss"
+                        : settings.KeepHostingBoss ? "hosted boss" : "random boss";
+                    Log(useCode
+                        ? $"Starting coded lobby with {bossType}: {idleBoss}"
+                        : $"Starting open lobby (no code) with {bossType}: {idleBoss}");
+                    await ExecuteOnlineRaid(idleBoss, token, useCode, isRandomRaid: true, canReopenOpen).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            manager.SetOnlineStatus(false);
+            manager.ClearCurrentRaid();
+        }
+    }
+
+    private LairSpecies SelectIdleBoss(out bool isConfiguredStartingBoss)
+    {
+        var settings = Hub.Config.DynamaxAdventure;
+        var configured = Enum.IsDefined(settings.StartingBoss) ? settings.StartingBoss : LairSpecies.None;
+        if (configured != lastConfiguredStartingBoss)
+        {
+            lastConfiguredStartingBoss = configured;
+            usedConfiguredStartingBoss = false;
+            currentIdleBoss = LairSpecies.None;
+        }
+
+        if (settings.KeepHostingBoss)
+        {
+            if (configured != LairSpecies.None)
+            {
+                currentIdleBoss = configured;
+                isConfiguredStartingBoss = true;
+                return currentIdleBoss;
+            }
+
+            if (currentIdleBoss == LairSpecies.None)
+                currentIdleBoss = RandomBosses[Random.Shared.Next(RandomBosses.Length)];
+
+            isConfiguredStartingBoss = false;
+            return currentIdleBoss;
+        }
+
+        currentIdleBoss = LairSpecies.None;
+        if (configured != LairSpecies.None && !usedConfiguredStartingBoss)
+        {
+            usedConfiguredStartingBoss = true;
+            isConfiguredStartingBoss = true;
+            return configured;
+        }
+
+        isConfiguredStartingBoss = false;
+        return RandomBosses[Random.Shared.Next(RandomBosses.Length)];
+    }
+
+    private async Task EnsureInstantKillDisabled(CancellationToken token)
+    {
+        var state = await SwitchConnection.ReadBytesMainAsync(demageOutputOffset, 4, token).ConfigureAwait(false);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(state) != AlteredDamage)
+            return;
+
+        Log("1HKO is active, disabling it before going online.");
+        await SwitchConnection.WriteBytesMainAsync(BitConverter.GetBytes(StandardDamage), demageOutputOffset, token).ConfigureAwait(false);
+
+        var verify = await SwitchConnection.ReadBytesMainAsync(demageOutputOffset, 4, token).ConfigureAwait(false);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(verify) == AlteredDamage)
+            throw new InvalidOperationException("Could not disable 1HKO. Stopping to avoid a ban.");
+    }
+
+    // Clears the caught flag of the boss being hunted. With no specific boss (None), every set flag is cleared.
+    private async Task ResetLegendaryCaughtFlags(LairSpecies boss, CancellationToken token)
+    {
+        try
+        {
+            var reset = 0;
+            for (uint i = 0; i < LairFlagOrder.Length; i++)
+            {
+                if (boss != LairSpecies.None && LairFlagOrder[i] != boss)
+                    continue;
+
+                var offset = ResetLegendFlagOffset + (i * 0x38);
+                var flag = await Connection.ReadBytesAsync(offset, 1, token).ConfigureAwait(false);
+                if (flag[0] == 0)
+                    continue;
+
+                await Connection.WriteBytesAsync(ZeroByte, offset, token).ConfigureAwait(false);
+                reset++;
+            }
+
+            if (reset > 0)
+                Log(boss == LairSpecies.None ? $"Reset {reset} Legendary caught flag(s)." : $"Reset caught flag for {boss}.");
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Log($"Error resetting Legendary caught flags: {ex.Message}");
+        }
+    }
+
+    private async Task RestartGameAfterTimeout(CancellationToken token)
+    {
+        await CloseGame(Hub.Config, token).ConfigureAwait(false);
+        await StartGame(Hub.Config, token).ConfigureAwait(false);
+        Log("Game restarted. Going back to hosting raids.");
+    }
+
+    // Reads the first rental slot once. Returns null when it doesn't hold a valid Pokemon.
+    private async Task<PK8?> ReadRentalOnce(CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(RentalMon1, BoxFormatSlotSize, token).ConfigureAwait(false);
+        var pk = new PK8(data);
+        return pk.Species != 0 && pk.ChecksumValid ? pk : null;
+    }
+
+    // True when the game is clearly past the lobby: in a battle, on the rental/reward screens, or at a catch prompt.
+    private async Task<bool> IsRaidRunning(CancellationToken token)
+    {
+        if (await IsInBattle(token).ConfigureAwait(false))
+            return true;
+        if (await IsInLairEndList(token).ConfigureAwait(false))
+            return true;
+
+        return await IsLairMiscScreen(LairCatchScreen, token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> WaitForOverworld(int timeoutMs, CancellationToken token)
+    {
+        for (var waited = 0; waited < timeoutMs; waited += 500)
+        {
+            if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
+                return true;
+            await Task.Delay(500, token).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    private async Task NotifyRequester(MaxLairRaidRequest? request, string message)
+    {
+        if (request == null || request.UserId == 0)
+            return;
+
+        var sent = await GetOrCreateRaidManager().NotifyUserAsync(request.UserId, message).ConfigureAwait(false);
+        if (!sent)
+            Log($"Could not DM {request.UserName} (DMs closed or Discord not connected).");
+    }
+
+    private async Task ExecuteOnlineRaid(LairSpecies requestedSpecies, CancellationToken token, bool useCode, bool isRandomRaid = false, bool canReopenOpen = false, MaxLairRaidRequest? request = null)
+    {
+        await NotifyRequester(request, $"Your raid for **{requestedSpecies}** is starting! I'm getting the lobby ready, your code will follow in a moment.").ConfigureAwait(false);
+
+        // Ensure we're online by connecting to the internet FIRST
+        await EnsureInstantKillDisabled(token).ConfigureAwait(false);
+        await ConnectToInternet(token).ConfigureAwait(false);
+
+        // Inject items
+        await InjectRaidItems(token).ConfigureAwait(false);
+
+        if (Hub.Config.DynamaxAdventure.ResetLegendaryCaughtFlag)
+            await ResetLegendaryCaughtFlags(requestedSpecies, token).ConfigureAwait(false);
+
+        // Return to overworld after connecting to internet
+        Log("Returning to overworld...");
+        await ReturnToOverworld(token).ConfigureAwait(false);
+
+        // Inject the requested species
+        if (requestedSpecies != LairSpecies.None)
+        {
+            try
+            {
+                speciesSelectorOffset ??= await DetectSpeciesSelectorOffsetAsync(token).ConfigureAwait(false);
+                var pathOffset = speciesSelectorOffset ?? LairSpeciesSelector2;
+                var wantedPath = BitConverter.GetBytes((ushort)requestedSpecies);
+                await Connection.WriteBytesAsync(wantedPath, pathOffset, token).ConfigureAwait(false);
+                Log($"Set raid boss to {requestedSpecies}.");
+                await Task.Delay(1_000, token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log($"Error setting boss {requestedSpecies}: {ex.Message}");
+            }
+        }
+
+        Log("Entering Max Lair lobby...");
+        var reachedLobby = false;
+        for (var i = 0; i < 40 && !token.IsCancellationRequested; i++)
+        {
+            if (await IsInLairWait(token).ConfigureAwait(false))
+            {
+                reachedLobby = true;
+                break;
+            }
+            await Click(A, 0_500, token).ConfigureAwait(false);
+        }
+
+        if (!reachedLobby)
+        {
+            Log("Could not reach the Max Lair lobby menu; returning to overworld.");
+            if (!isRandomRaid && request != null)
+                await NotifyRequester(request, $"I couldn't open the lobby for **{requestedSpecies}** cleanly, so your request was skipped.").ConfigureAwait(false);
+            await ReturnToOverworld(token).ConfigureAwait(false);
+            return;
+        }
+
+        await Task.Delay(2_000, token).ConfigureAwait(false);
+
+        // At this point, we're at the Invite Others menu (Invite Others / Don't Invite Others / Quit).
+        // "Invite Others" is already highlighted; for coded raids we press + before confirming.
+        if (!useCode)
+        {
+            raidCode = string.Empty;
+            Log("Opening lobby with no code...");
+            await Click(A, 1_000, token).ConfigureAwait(false);
+            await Task.Delay(3_000, token).ConfigureAwait(false);
+        }
+        else
+        {
+            raidCode = GetRaidCode();
+            Log($"Opening lobby with code {raidCode}...");
+
+            await Click(PLUS, 1_500, token).ConfigureAwait(false);
+            await Task.Delay(2_000, token).ConfigureAwait(false);
+
+            foreach (var digit in raidCode)
+                await TypeDigit(digit - '0', token).ConfigureAwait(false);
+
+            await Task.Delay(500, token).ConfigureAwait(false);
+            await Click(PLUS, 1_000, token).ConfigureAwait(false);
+            await Task.Delay(1_000, token).ConfigureAwait(false);
+
+            await Click(A, 1_000, token).ConfigureAwait(false);
+            await Task.Delay(1_000, token).ConfigureAwait(false);
+
+            await Click(A, 1_000, token).ConfigureAwait(false);
+            await Task.Delay(3_000, token).ConfigureAwait(false);
+        }
+
+        var lobbyScreenshot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+
+        try
+        {
+            var bossName = requestedSpecies.ToString();
+            await GetOrCreateRaidManager().LogRaidToDiscordAsync(bossName, raidCode, lobbyScreenshot, hostName).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log($"Discord error: {ex.Message}");
+        }
+
+        if (!isRandomRaid)
+        {
+            await NotifyRequester(request, $"Your raid is ready! Boss: **{requestedSpecies}**. Raid code: `{raidCode}`. Join within about 3 minutes or the lobby will close.").ConfigureAwait(false);
+        }
+
+        // Wait for user to join the lobby (170 seconds). Every second we also check whether a raid has started without us
+        // (for example when we ended up in another player's lobby), so we notice right away instead of getting out of sync.
+        Log(isRandomRaid
+            ? (useCode ? $"Waiting in coded lobby ({raidCode})..." : "Waiting in open lobby for players...")
+            : $"Waiting for {request?.UserName ?? "player"} to join lobby ({raidCode})...");
+        var baselineRental = await ReadRentalOnce(token).ConfigureAwait(false);
+        var raidStarted = false;
+        for (int w = 0; w < 170; w++)
+        {
+            var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
+            var newRental = rentalNow != null && (baselineRental == null || rentalNow.EncryptionConstant != baselineRental.EncryptionConstant);
+            if (newRental || await IsRaidRunning(token).ConfigureAwait(false))
+            {
+                raidStarted = true;
+                break;
+            }
+
+            if (isRandomRaid && GetOrCreateRaidManager().QueueCount > 0)
+            {
+                Log("Raid request received. Closing random lobby.");
+                for (int b = 0; b < 30 && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); b++)
+                {
+                    await Click(B, 1_000, token).ConfigureAwait(false);
+                    if (b % 5 == 4)
+                        await Click(A, 1_000, token).ConfigureAwait(false);
+                }
+                return;
+            }
+            await Task.Delay(1_000, token).ConfigureAwait(false);
+        }
+
+        // The lobby wait is over. Give the game 15 seconds to load the rental Pokemon: if they show up the raid is running,
+        // otherwise nobody joined and the lobby is exited (or reopened without a code in RemakeOpen mode for random raids).
+
+        var rental = raidStarted ? null : await ReadUntilPresent(RentalMon1, 15_000, 0_500, BoxFormatSlotSize, token).ConfigureAwait(false);
+        if (raidStarted || rental != null || await IsRaidRunning(token).ConfigureAwait(false))
+        {
+            Log("Raid starting.");
+        }
+        else
+        {
+            // With nobody inside, the game waits at zero seconds for a button and one A press sends us back to the overworld.
+            // If players joined, the game moves on by itself and an A press is harmless, so a running raid is never interrupted.
+            await Click(A, 1_000, token).ConfigureAwait(false);
+
+            if (await WaitForOverworld(8_000, token).ConfigureAwait(false))
+            {
+                await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+                return;
+            }
+
+            Log("Raid starting.");
+        }
+
+        await PlayOnlineRaid(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+    }
+
+    private async Task HandleUnjoinedLobbyAsync(LairSpecies requestedSpecies, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
+    {
+        Log("Nobody joined the lobby.");
+        if (!isRandomRaid && request != null)
+        {
+            await NotifyRequester(request, $"Nobody joined your lobby for **{requestedSpecies}**, so it was closed.").ConfigureAwait(false);
+            return;
+        }
+
+        if (isRandomRaid && canReopenOpen)
+        {
+            Log($"Reopening {requestedSpecies} with no code...");
+            await ExecuteOnlineRaid(requestedSpecies, token, useCode: false, isRandomRaid: true, canReopenOpen: false).ConfigureAwait(false);
+        }
+    }
+
+    private async Task PlayOnlineRaid(LairSpecies requestedSpecies, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
+    {
+        var raidCount = 1;
+        var inBattle = false;
+        var lost = false;
+        var battleStopwatch = Stopwatch.StartNew();
+        PK8? currentEncounter = null;
+        var dynamaxUsed = false;
+        var moveChosen = false;
+
+        Log("Online raid battle sequence started.");
+        await EnsureInstantKillDisabled(token).ConfigureAwait(false);
+
+        // Failsafe: this timer starts when the raid starts. If the raid is still going after the limit, restart the game so we can't stay stuck.
+        var raidStopwatch = Stopwatch.StartNew();
+        var raidLimitMs = Hub.Config.DynamaxAdventure.RaidTimeLimitMinutes * 60_000L;
+
+        while (!lost && !token.IsCancellationRequested && !await IsInLairEndList(token).ConfigureAwait(false))
+        {
+            if (raidLimitMs > 0 && raidStopwatch.ElapsedMilliseconds > raidLimitMs)
+            {
+                Log($"The raid has been running for over {Hub.Config.DynamaxAdventure.RaidTimeLimitMinutes} minutes. Restarting the game to avoid getting stuck.");
+                await RestartGameAfterTimeout(token).ConfigureAwait(false);
+                return;
+            }
+
+            if (inBattle && await IsLairMiscScreen(LairSummaryScreen, token).ConfigureAwait(false))
+            {
+                // A player left, so the forced move timer is gone and the game can stay on the summary.
+                // Press B until the main battle menu (Fight / Pokemon / Bag / Run) is showing, then open Fight.
+                Log("In the Pokémon summary, backing out to the battle menu.");
+                var backedOut = false;
+                for (var b = 0; b < 15 && !token.IsCancellationRequested; b++)
+                {
+                    await Click(B, 0_700, token).ConfigureAwait(false);
+                    if (await IsLairMiscScreen(LairBattleMenuScreen, token).ConfigureAwait(false))
+                    {
+                        backedOut = true;
+                        break;
+                    }
+                }
+
+                if (!backedOut)
+                {
+                    Log("Did not reach the battle menu after backing out of the summary, trying again.");
+                    battleStopwatch.Restart();
+                    continue;
+                }
+
+                // The cursor is on the entry under Fight, so Up goes to Fight and A opens the moves.
+                await Click(DUP, 0_500, token).ConfigureAwait(false);
+                await Click(A, 1_000, token).ConfigureAwait(false);
+
+                // The move menu keeps the cursor on the last move used, so moveCursor is left as it was.
+                moveChosen = false;
+                battleStopwatch.Restart();
+                continue;
+            }
+
+            if (await IsLairMiscScreen(LairCatchScreen, token).ConfigureAwait(false))
+            {
+                await HandleOnlineCatch(raidCount, currentEncounter, token).ConfigureAwait(false);
+                battleStopwatch.Restart();
+                continue;
+            }
+
+            // Check for Dynamax before the A presses below can skip past the prompt.
+            if (inBattle && Hub.Config.DynamaxAdventure.UseDynamax && !dynamaxUsed && await TryDynamax(token).ConfigureAwait(false))
+            {
+                dynamaxUsed = true;
+                battleStopwatch.Restart();
+                continue;
+            }
+
+            if (Hub.Config.DynamaxAdventure.SmartMoveSelection)
+            {
+                if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+                {
+                    if (!moveChosen)
+                    {
+                        var committed = await ChooseMove(currentEncounter, token).ConfigureAwait(false);
+                        moveChosen = committed;
+                        battleStopwatch.Restart();
+
+                        // The move could not be used, the menu was reopened so choose again.
+                        if (!committed)
+                            continue;
+                    }
+                }
+                else
+                {
+                    moveChosen = false;
+                }
+            }
+
+            await Click(A, 0_200, token).ConfigureAwait(false);
+            if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
+            {
+                lost = true;
+                Log("Lost at first raid. Preparing for next request.");
+                continue;
+            }
+
+            var nowInBattle = await IsInBattle(token).ConfigureAwait(false);
+            if (!nowInBattle && inBattle)
+            {
+                inBattle = false;
+            }
+            else if (nowInBattle && !inBattle)
+            {
+                var pk = await ReadUntilPresent(RaidPokemonOffset, 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+                var battleName = pk != null ? $"{(Species)pk.Species}" : "Unknown";
+                Log($"Battle {raidCount}: {battleName}");
+
+                await Task.Delay(8_500, token).ConfigureAwait(false);
+                var battleShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+                await GetOrCreateRaidManager().LogBattleToDiscordAsync(raidCount, battleName, battleShot).ConfigureAwait(false);
+
+                inBattle = true;
+                currentEncounter = pk;
+                dynamaxUsed = false;
+                moveChosen = false;
+                moveCursor = 0;
+                dmaxTurnsLeft = 0;
+                stuckMove = -1;
+                lastPlayerEc = 0;
+                lairMoves.TerrainDur = -1;
+                if (raidCount == 1)
+                    lairBoss = null;
+                raidCount++;
+                battleStopwatch.Restart();
+            }
+            else if (nowInBattle && inBattle && battleStopwatch.ElapsedMilliseconds > 20_000)
+            {
+                Log("Stuck in battle, trying to change move.");
+                for (int j = 0; j < 50; j++)
+                    await Click(B, 0_100, token).ConfigureAwait(false);
+                // B backs out of the move selection: A reopens the move menu, Down changes the move, A picks it
+                await Click(A, 1_000, token).ConfigureAwait(false);
+                // Only press Down when the move menu is open. On the battle menu it would move to the Pokemon entry and open the summary.
+                if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+                {
+                    await Click(DDOWN, 0_500, token).ConfigureAwait(false);
+                    moveCursor = (moveCursor + 1) % 4;
+                }
+                await Click(A, 0_800, token).ConfigureAwait(false);
+                battleStopwatch.Restart();
+            }
+        }
+
+        // Nobody joined: we ended up back outside before any battle started.
+        if (lost && raidCount == 1)
+        {
+            await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+            return;
+        }
+
+        if (!lost)
+        {
+            var selection = 0;
+            PK8? shinyReward = null;
+            for (int i = 0; i < 4; i++)
+            {
+                var result = await ReadLairResult(i, token).ConfigureAwait(false);
+                if (result != null && result.IsShiny)
+                {
+                    selection = i + 1;
+                    shinyReward = result;
+                }
+            }
+            completedAdventures++;
+            Log($"Online adventure {completedAdventures} completed.");
+
+            if (selection > 0)
+            {
+                await Task.Delay(1_500, token).ConfigureAwait(false);
+                for (int i = 1; i < selection; i++)
+                    await Click(DDOWN, 1_000, token).ConfigureAwait(false);
+                await Click(A, 0_900, token).ConfigureAwait(false);
+                await Click(DDOWN, 0_800, token).ConfigureAwait(false);
+                await Click(A, 2_300, token).ConfigureAwait(false);
+
+                if (shinyReward != null)
+                {
+                    Log($"Shiny reward taken: {(Species)shinyReward.Species}");
+                    var shinyShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+                    var stats = ShowdownParsing.GetShowdownText(shinyReward);
+                    var title = $"Shiny {(Species)shinyReward.Species} found!";
+                    var pkData = new byte[shinyReward.SIZE_PARTY];
+                    shinyReward.WriteDecryptedDataParty(pkData);
+                    await GetOrCreateRaidManager().LogShinyToDiscordAsync(title, $"```{stats}```", shinyShot, pkData, $"{shinyReward.Species} - {shinyReward.EncryptionConstant:X8}.pk8").ConfigureAwait(false);
+                }
+
+                await ReturnToOverworldAfterRewardAsync(token).ConfigureAwait(false);
+            }
+            else
+            {
+                Log("No shiny found, not taking a Pokémon.");
+                await ReturnToOverworldAfterRewardAsync(token).ConfigureAwait(false);
+            }
+        }
+
+        Log("Raid complete. Returning to wait state...");
+    }
+
+    private async Task ReturnToOverworldAfterRewardAsync(CancellationToken token)
+    {
+        await Task.Delay(1_500, token).ConfigureAwait(false);
+        await Click(B, 1_000, token).ConfigureAwait(false);
+        for (var i = 0; i < 30 && !token.IsCancellationRequested && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); i++)
+            await Click(A, 1_000, token).ConfigureAwait(false);
+    }
+
+    private async Task ConnectToInternet(CancellationToken token)
+    {
+        try
+        {
+            if (await IsGameConnectedToYComm(token).ConfigureAwait(false))
+            {
+                Log("Already connected to the internet.");
+                return;
+            }
+
+            Log("Connecting to the internet...");
+            for (int attempts = 0; attempts < 10 && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); attempts++)
+                await Click(B, 0_500, token).ConfigureAwait(false);
+
+            await Click(Y, 1_000, token).ConfigureAwait(false);
+            await Task.Delay(2_000, token).ConfigureAwait(false);
+            await Click(PLUS, 1_000, token).ConfigureAwait(false);
+
+            var waitMs = 10_000 + Hub.Config.Timings.ExtraTimeConnectOnline;
+            for (var waited = 0; waited < waitMs; waited += 500)
+            {
+                if (await IsGameConnectedToYComm(token).ConfigureAwait(false))
+                {
+                    Log("Connected to the internet.");
+                    return;
+                }
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
+
+            Log(await IsGameConnectedToYComm(token).ConfigureAwait(false)
+                ? "Connected to the internet."
+                : "Could not confirm internet connection, continuing anyway.");
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Log($"Error connecting to internet: {ex.Message}");
+        }
+    }
+
+    // The Dynamax band animation only shows up on the battle menu when Dynamax can be used.
+    private async Task<bool> TryDynamax(CancellationToken token)
+    {
+        if (!await IsLairMiscScreen(LairDmaxScreen, token).ConfigureAwait(false))
+            return false;
+
+        // Let the animation finish and make sure we are back on the battle menu.
+        await Task.Delay(2_000, token).ConfigureAwait(false);
+        if (!await IsLairMiscScreen(LairBattleMenuScreen, token).ConfigureAwait(false))
+            return false;
+
+        Log("Dynamax available. Dynamaxing...");
+        await Click(A, 1_000, token).ConfigureAwait(false);
+        if (!await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+        {
+            Log("Move menu did not open, skipping Dynamax this turn.");
+            return false;
+        }
+
+        await Click(DLEFT, 0_400, token).ConfigureAwait(false);
+        await Click(A, 1_000, token).ConfigureAwait(false);
+
+        // Move back to the moves. The move itself is chosen by ChooseMove.
+        await Click(DRIGHT, 0_400, token).ConfigureAwait(false);
+        dmaxTurnsLeft = 3;
+        return true;
+    }
+
+    private async Task<int> GetPPCount(int move, CancellationToken token)
+        => BinaryPrimitives.ReadInt32LittleEndian(await Connection.ReadBytesAsync((uint)(LairMove1Offset + (move * 0xC)), 4, token).ConfigureAwait(false));
+
+    private async Task<PK8[]> ReadLairParty(CancellationToken token)
+    {
+        List<PK8> party = new(PartnerPartyOffsets.Length);
+        foreach (var offset in PartnerPartyOffsets)
+        {
+            var pk = await ReadUntilPresent(offset, 0_500, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+            if (pk != null)
+                party.Add(pk);
+        }
+        return [.. party];
+    }
+
+    private async Task<PK8?> ReadLairBoss(CancellationToken token)
+    {
+        if (lairBoss != null && lairBoss.Species != 0)
+            return lairBoss;
+
+        var boss = await ReadUntilPresentPointer(LairBossPointer, 0_500, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+        if (boss != null && boss.Species != 0)
+            lairBoss = boss;
+        return lairBoss;
+    }
+
+    private static int BestMoveIndex(double[] weights) => Array.IndexOf(weights, weights.Max());
+
+    // Returns false when the chosen move could not be used and the menu was reopened for another choice.
+    private async Task<bool> ChooseMove(PK8? enemy, CancellationToken token)
+    {
+        var player = await ReadUntilPresent(LairPartyP1Offset, 1_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+        enemy = await ReadUntilPresent(RaidPokemonOffset, 1_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false) ?? enemy;
+        if (player == null || enemy == null || player.Species == 0 || enemy.Species == 0)
+            return true;
+
+        // A different lead means ours fainted and was replaced: Dynamax is over and the menu cursor is back on top.
+        if (lastPlayerEc != 0 && player.EncryptionConstant != lastPlayerEc)
+        {
+            Log("Our Pokémon was replaced, Dynamax is over.");
+            dmaxTurnsLeft = 0;
+            moveCursor = 0;
+            stuckMove = -1;
+        }
+        lastPlayerEc = player.EncryptionConstant;
+
+        // The two slots swap when our lead is a Ditto, since it copies the opponent.
+        if (player.Species == (int)Species.Ditto)
+        {
+            (player, enemy) = (enemy, player);
+            player.Move1_PP = await GetPPCount(0, token).ConfigureAwait(false);
+            player.Move2_PP = await GetPPCount(1, token).ConfigureAwait(false);
+            player.Move3_PP = await GetPPCount(2, token).ConfigureAwait(false);
+            player.Move4_PP = await GetPPCount(3, token).ConfigureAwait(false);
+        }
+
+        var party = await ReadLairParty(token).ConfigureAwait(false);
+        var dynamax = dmaxTurnsLeft > 0;
+        var weight = lairMoves.WeightedDamage(party, player, enemy, dynamax);
+
+        // Belch can't be used unless a berry was eaten, and stuckMove failed last turn.
+        // Assign -100 so neither can beat valid negative-scored moves.
+        if (stuckMove >= 0)
+            weight[stuckMove] = -100.0;
+
+        for (var m = 0; m < player.Moves.Length; m++)
+        {
+            if (player.Moves[m] == (int)Move.Belch)
+                weight[m] = -100.0;
+        }
+
+        var best = BestMoveIndex(weight);
+
+        // Only press anything while the move menu is really open. On the battle menu a Down press moves to the Pokemon entry, which leads into the summary.
+        if (!await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+        {
+            Log("The move menu is not open, not pressing anything.");
+            return false;
+        }
+
+        // Move straight to the wanted move with Up or Down so the number of presses never depends on the menu wrapping around.
+        var steps = best - moveCursor;
+        Log($"Selecting {LairMoveData.GetMoveName(player.Moves[best])}{(dynamax ? " (Dynamax)" : string.Empty)}.");
+
+        for (var i = 0; i < Math.Abs(steps); i++)
+            await Click(steps > 0 ? DDOWN : DUP, 0_300, token).ConfigureAwait(false);
+
+        moveCursor = best;
+        await Click(A, 1_500, token).ConfigureAwait(false);
+
+        // If the move menu is still open the move was rejected.
+        if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
+        {
+            Log($"{LairMoveData.GetMoveName(player.Moves[best])} cannot be executed, trying to select a different move.");
+            stuckMove = best;
+            for (var i = 0; i < 2; i++)
+                await Click(B, 1_000, token).ConfigureAwait(false);
+            await Click(A, 1_000, token).ConfigureAwait(false);
+            return false;
+        }
+
+        // The turn went through. Only now does a Dynamax turn count, and the cursor resets once it ends.
+        stuckMove = -1;
+        if (dynamax && --dmaxTurnsLeft == 0)
+        {
+            Log("Dynamax ended.");
+            moveCursor = 0;
+        }
+        return true;
+    }
+
+    private static bool IsApricornBall(LairBall ball) => ball is LairBall.Fast or LairBall.Level or LairBall.Lure or LairBall.Heavy
+        or LairBall.Love or LairBall.Friend or LairBall.Moon or LairBall.Sport;
+
+    private async Task HandleOnlineCatch(int raidCount, PK8? encounter, CancellationToken token)
+    {
+        var settings = Hub.Config.DynamaxAdventure;
+
+        // raidCount is incremented when a battle starts, so the Legendary is the fifth value.
+        var isBoss = raidCount == 5;
+        var name = encounter != null ? ((Species)encounter.Species).ToString() : "Pokémon";
+
+        var upgrade = false;
+        if (settings.UpgradePokemon && !isBoss && encounter != null)
+            upgrade = await IsUpgrade(encounter, token).ConfigureAwait(false);
+
+        await Task.Delay(6_000, token).ConfigureAwait(false);
+        if (isBoss || settings.CatchLairPokemon || upgrade)
+        {
+            var ball = isBoss ? settings.BossBall : settings.LairBall;
+            await SelectLairBall(ball, token).ConfigureAwait(false);
+            Log($"Catching {(isBoss ? "Legendary" : "encounter")} {name} with a {ball} Ball...");
+            await Task.Delay(isBoss ? 35_000 : 25_000, token).ConfigureAwait(false);
+
+            if (!isBoss)
+            {
+                // Down declines swapping the caught Pokémon in, A confirms the choice.
+                if (!upgrade)
+                    await Click(DDOWN, 1_000, token).ConfigureAwait(false);
+                await Click(A, 1_000, token).ConfigureAwait(false);
+            }
+            Log($"Caught {name}.");
+        }
+        else
+        {
+            await Click(DDOWN, 1_000, token).ConfigureAwait(false);
+            await Click(A, 1_000, token).ConfigureAwait(false);
+            Log($"Defeated {name}.");
+        }
+    }
+
+    private async Task<bool> IsUpgrade(PK8 encounter, CancellationToken token)
+    {
+        var current = await ReadUntilPresent(LairPartyP1Offset, 1_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+        var boss = await ReadLairBoss(token).ConfigureAwait(false);
+        if (current == null || boss == null)
+            return false;
+
+        var party = await ReadLairParty(token).ConfigureAwait(false);
+        if (!lairMoves.IsUpgrade(party, current, encounter, boss))
+            return false;
+
+        Log($"{(Species)encounter.Species} is better than {(Species)current.Species} against {(Species)boss.Species}. Catching it to swap it in.");
+        return true;
+    }
+
+    private async Task SelectLairBall(LairBall ball, CancellationToken token)
+    {
+        Log($"Selecting {ball} Ball...");
+        await Click(A, 0_500, token).ConfigureAwait(false);
+
+        var (valid, address) = await ValidatePointerAll(LairBallSelectionPointer, token).ConfigureAwait(false);
+        if (!valid)
+        {
+            Log("Could not read the selected ball, using the ball that is currently highlighted.");
+            await Click(A, 0_500, token).ConfigureAwait(false);
+            return;
+        }
+
+        var button = IsApricornBall(ball) ? DLEFT : DRIGHT;
+        for (var i = 0; i < 50; i++)
+        {
+            var current = BinaryPrimitives.ReadInt32LittleEndian(await SwitchConnection.ReadBytesAbsoluteAsync(address, 4, token).ConfigureAwait(false));
+            if (current == (int)ball)
+                break;
+
+            if (i == 49)
+                Log($"Could not find the {ball} Ball in the menu, using the ball that is currently highlighted.");
+            else
+                await Click(button, 0_050, token).ConfigureAwait(false);
+        }
+        await Click(A, 0_500, token).ConfigureAwait(false);
+    }
+
+    private async Task InjectRaidItems(CancellationToken token)
+    {
+        try
+        {
+            // Item block layout (PKHeX MyItem8): Treasures start at +3800, Balls at +240, Items at +760.
+            const uint blockStart = ItemTreasureAddress - 3800;
+            const int amount = 900;
+
+            var settings = Hub.Config.DynamaxAdventure;
+            if (!await SetPouchItemAsync(blockStart + 240, InventoryType.Balls, 30, (ushort)settings.LairBall, amount, token).ConfigureAwait(false))
+                Log($"Could not inject {settings.LairBall} Ball.");
+
+            if (settings.BossBall != settings.LairBall && !await SetPouchItemAsync(blockStart + 240, InventoryType.Balls, 30, (ushort)settings.BossBall, amount, token).ConfigureAwait(false))
+                Log($"Could not inject {settings.BossBall} Ball.");
+
+            if (!await SetPouchItemAsync(blockStart + 760, InventoryType.Items, 550, 1604, amount, token).ConfigureAwait(false))
+                Log("Could not inject Dynite Ore.");
+        }
+        catch (Exception ex)
+        {
+            Log($"Error injecting raid items: {ex.Message}");
+        }
+    }
+
+    private async Task<bool> SetPouchItemAsync(uint offset, InventoryType type, int slots, ushort itemId, int count, CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(offset, slots * 4, token).ConfigureAwait(false);
+        var pouch = new InventoryPouch8(0, slots, 999, ItemStorage8SWSH.Instance, type);
+        pouch.GetPouch(data);
+
+        var item = pouch.Items.FirstOrDefault(z => z.Index == itemId) ?? pouch.Items.FirstOrDefault(z => z.Index == 0);
+        if (item == null)
+            return false;
+
+        item.Index = itemId;
+        item.Count = count;
+        pouch.SetPouch(data);
+
+        await Connection.WriteBytesAsync(data, offset, token).ConfigureAwait(false);
+
+        var verify = await Connection.ReadBytesAsync(offset, slots * 4, token).ConfigureAwait(false);
+        var check = new InventoryPouch8(0, slots, 999, ItemStorage8SWSH.Instance, type);
+        check.GetPouch(verify);
+        return Array.Exists(check.Items, z => z.Index == itemId && z.Count == count);
+    }
+
+    private string GetRaidCode()
+    {
+        var raw = Hub.Config.DynamaxAdventure.RaidCode;
+        if (string.IsNullOrWhiteSpace(raw))
+            return Random.Shared.Next(10_000_000, 100_000_000).ToString();
+
+        var cleaned = raw.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
+        if (cleaned.Length == 8 && cleaned.All(char.IsAsciiDigit))
+            return cleaned;
+
+        Log($"Configured RaidCode '{raw}' is not 8 digits; generating a random code.");
+        return Random.Shared.Next(10_000_000, 100_000_000).ToString();
+    }
+
+    private async Task TypeDigit(int digit, CancellationToken token)
+    {
+        var key = digit switch
+        {
+            0 => HidKeyboardKey.D0,
+            1 => HidKeyboardKey.D1,
+            2 => HidKeyboardKey.D2,
+            3 => HidKeyboardKey.D3,
+            4 => HidKeyboardKey.D4,
+            5 => HidKeyboardKey.D5,
+            6 => HidKeyboardKey.D6,
+            7 => HidKeyboardKey.D7,
+            8 => HidKeyboardKey.D8,
+            9 => HidKeyboardKey.D9,
+            _ => HidKeyboardKey.D0,
+        };
+
+        await Connection.SendAsync(SwitchCommand.TypeKey(key, UseCRLF), token).ConfigureAwait(false);
+        await Task.Delay(100, token).ConfigureAwait(false);
+    }
+
+    private async Task<byte[]?> CaptureScreenshotAsync(CancellationToken token)
+    {
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(20_000);
+            var data = await SwitchConnection.PixelPeek(timeout.Token).ConfigureAwait(false);
+            return data is { Length: > 100 } ? data : null;
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Log($"Screenshot failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task ReturnToOverworld(CancellationToken token)
+    {
+        try
+        {
+            if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
+                return;
+
+            for (int i = 0; i < 5; i++)
+                await Click(B, 0_500, token).ConfigureAwait(false);
+
+            await Task.Delay(2_000, token).ConfigureAwait(false);
+
+            for (int attempts = 0; attempts < 10 && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); attempts++)
+                await Click(B, 0_500, token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            Log($"Error returning to overworld: {ex.Message}");
+        }
+    }
+
+    private async Task<PK8?> ReadLairResult(int slot, CancellationToken token)
+    {
+        long[] pointer = [0x28F4060, 0x1B0, 0x68, 0x58 + (0x08 * slot), 0x58, 0x0];
+        var pkm = await ReadUntilPresentPointer(pointer, 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
+        return pkm is { Species: not 0 } ? pkm : null;
+    }
+
+    public override async Task HardStop()
+    {
+        await ResetStick(CancellationToken.None).ConfigureAwait(false);
+        await CleanExit(Hub.Config.DynamaxAdventure, CancellationToken.None).ConfigureAwait(false);
+    }
+}

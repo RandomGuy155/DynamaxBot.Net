@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/Solution Items/" />
+  <Project Path="SysBot.Base/SysBot.Base.csproj" />
+  <Project Path="SysBot.Pokemon.ConsoleApp/SysBot.Pokemon.ConsoleApp.csproj" />
+  <Project Path="SysBot.Pokemon.Discord/SysBot.Pokemon.Discord.csproj" />
+  <Project Path="SysBot.Pokemon.WinForms/SysBot.Pokemon.WinForms.csproj" />
+  <Project Path="SysBot.Pokemon/SysBot.Pokemon.csproj" />
+</Solution>
+
