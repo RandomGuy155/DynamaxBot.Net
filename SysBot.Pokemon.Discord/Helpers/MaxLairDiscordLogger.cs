@@ -112,8 +112,7 @@ public sealed class MaxLairDiscordLogger
 
             embedBuilder
                 .AddField("Status", isOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
-                .WithTimestamp(DateTimeOffset.UtcNow)
-                .WithFooter("Max Lair Online Raid");
+                .WithTimestamp(DateTimeOffset.UtcNow);
 
             if (hasShot)
                 embedBuilder.WithImageUrl("attachment://lobby.jpg");
@@ -155,8 +154,7 @@ public sealed class MaxLairDiscordLogger
                 .WithColor(Color.Orange)
                 .AddField("Opponent", pokemonSpecies, true)
                 .AddField("Status", "Battle in progress...", true)
-                .WithTimestamp(DateTimeOffset.UtcNow)
-                .WithFooter("Max Lair Online Raid");
+                .WithTimestamp(DateTimeOffset.UtcNow);
 
             if (hasShot)
                 battleBuilder.WithImageUrl($"attachment://battle_{battleNumber}.jpg");

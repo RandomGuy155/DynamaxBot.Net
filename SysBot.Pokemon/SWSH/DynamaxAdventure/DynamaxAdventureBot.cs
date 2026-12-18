@@ -384,7 +384,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
         else
         {
-            raidCode = GetRaidCode();
+            raidCode = GetRaidCode(request);
             Log($"Opening lobby with code {raidCode}...");
 
             await Click(PLUS, 1_500, token).ConfigureAwait(false);
@@ -1076,19 +1076,42 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         return Array.Exists(check.Items, z => z.Index == itemId && z.Count == count);
     }
 
-    private string GetRaidCode()
+    private string GetRaidCode(MaxLairRaidRequest? request)
     {
+        if (request != null)
+        {
+            if (TryCleanRaidCode(request.RequestedCode, out var userCode))
+                return userCode;
+
+            return GenerateRandomRaidCode();
+        }
+
         var raw = Hub.Config.DynamaxAdventure.RaidCode;
         if (string.IsNullOrWhiteSpace(raw))
-            return Random.Shared.Next(10_000_000, 100_000_000).ToString();
+            return GenerateRandomRaidCode();
 
-        var cleaned = raw.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
-        if (cleaned.Length == 8 && cleaned.All(char.IsAsciiDigit))
-            return cleaned;
+        if (TryCleanRaidCode(raw, out var configuredCode))
+            return configuredCode;
 
         Log($"Configured RaidCode '{raw}' is not 8 digits; generating a random code.");
-        return Random.Shared.Next(10_000_000, 100_000_000).ToString();
+        return GenerateRandomRaidCode();
     }
+
+    private static bool TryCleanRaidCode(string? raw, out string cleaned)
+    {
+        cleaned = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        var candidate = raw.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
+        if (candidate.Length != 8 || !candidate.All(char.IsAsciiDigit))
+            return false;
+
+        cleaned = candidate;
+        return true;
+    }
+
+    private static string GenerateRandomRaidCode() => Random.Shared.Next(10_000_000, 100_000_000).ToString();
 
     private async Task TypeDigit(int digit, CancellationToken token)
     {

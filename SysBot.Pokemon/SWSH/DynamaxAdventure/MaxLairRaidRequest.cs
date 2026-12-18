@@ -12,18 +12,20 @@ public class MaxLairRaidRequest
     public ulong MessageId { get; set; }
     public DateTime RequestTime { get; set; }
     public LairSpecies RequestedSpecies { get; set; } = LairSpecies.None;
+    public string? RequestedCode { get; set; }
     public string Note { get; set; } = string.Empty;
 
     public MaxLairRaidRequest()
     {
     }
 
-    public MaxLairRaidRequest(ulong userId, string userName, ulong messageId, LairSpecies species, string note = "")
+    public MaxLairRaidRequest(ulong userId, string userName, ulong messageId, LairSpecies species, string note = "", string? requestedCode = null)
     {
         UserId = userId;
         UserName = userName;
         MessageId = messageId;
         RequestedSpecies = species;
+        RequestedCode = requestedCode;
         RequestTime = DateTime.Now;
         Note = note;
     }

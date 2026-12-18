@@ -15,7 +15,8 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
 {
     [SlashCommand("request", "Request a Max Lair raid path with a specific Pokémon.")]
     public async Task RequestRaidAsync(
-        [Summary("species", "Boss Pokémon name, or 'Any' for a random boss."), Autocomplete(typeof(LairBossAutocompleteHandler))] string species)
+        [Summary("species", "Boss Pokémon name, or 'Any' for a random boss."), Autocomplete(typeof(LairBossAutocompleteHandler))] string species,
+        [Summary("code", "Optional 8-digit link code (leave blank for a random code).")] string? code = null)
     {
         try
         {
@@ -33,6 +34,16 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             {
                 await RespondAsync($"Invalid Pokémon: **{species}**. Use `/bosses` to see valid options.", ephemeral: true).ConfigureAwait(false);
                 return;
+            }
+
+            string? requestedCode = null;
+            if (!string.IsNullOrWhiteSpace(code))
+            {
+                if (!TryParseRaidCode(code, out requestedCode))
+                {
+                    await RespondAsync($"Invalid raid code: **{code}**. Please enter an 8-digit number (e.g. `12345678`), or leave it blank for a random code.", ephemeral: true).ConfigureAwait(false);
+                    return;
+                }
             }
 
             var raidManager = DynamaxAdventureBot.GetOrCreateRaidManager();
@@ -73,7 +84,8 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 Context.User.Username,
                 Context.Interaction.Id,
                 requestedSpecies,
-                $"Requested by {Context.User.Mention}"
+                $"Requested by {Context.User.Mention}",
+                requestedCode
             );
 
             raidManager.EnqueueRaid(raid);
@@ -93,6 +105,7 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 .AddField("Requested By", Context.User.Mention, false)
                 .AddField("Queue Position", $"{position}", true)
                 .AddField("Estimated Wait", estimate, true)
+                .AddField("Raid Code", requestedCode is not null ? "Custom" : "Random", true)
                 .WithTimestamp(DateTimeOffset.UtcNow)
                 .WithFooter("Max Lair Online Raids")
                 .Build();
@@ -101,9 +114,10 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
 
             try
             {
-                await Context.User.SendMessageAsync(
-                    $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}). I'll DM you your raid code when your lobby is ready!"
-                ).ConfigureAwait(false);
+                var dmMessage = requestedCode is not null
+                    ? $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}) with custom code `{requestedCode}`. I'll DM you when your lobby is ready!"
+                    : $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}). A random raid code will be generated and DM'd to you when your lobby is ready!";
+                await Context.User.SendMessageAsync(dmMessage).ConfigureAwait(false);
             }
             catch (Exception)
             {
@@ -141,6 +155,17 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             return true;
 
         return Enum.TryParse(normalized, ignoreCase: true, out result) && Enum.IsDefined(result) && result != LairSpecies.None;
+    }
+
+    private static bool TryParseRaidCode(string input, out string? result)
+    {
+        result = null;
+        var cleaned = input.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
+        if (cleaned.Length != 8 || !cleaned.All(char.IsAsciiDigit))
+            return false;
+
+        result = cleaned;
+        return true;
     }
 
     private static string GetPokemonImageUrl(LairSpecies species)
