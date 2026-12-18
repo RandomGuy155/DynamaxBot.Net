@@ -75,6 +75,7 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
 
                 var logger = new MaxLairDiscordLogger(discordClient, config);
                 raidManager.SetDiscordLogger((boss, code, shot, host) => logger.LogRaidStartAsync(boss, code, shot, host));
+                raidManager.SetLobbyUpdateLogger((count, players) => logger.UpdateRaidLobbyAsync(count, players));
                 raidManager.SetAdventureStartLogger((boss, shot, host) => logger.LogAdventureStartAsync(boss, shot, host));
                 raidManager.SetBattleLogger((num, sp, shot) => logger.LogBattleStartAsync(num, sp, shot));
                 raidManager.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));

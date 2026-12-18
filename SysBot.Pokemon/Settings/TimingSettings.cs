@@ -33,6 +33,9 @@ public class TimingSettings
     [Category(Misc), Description("Extra time in milliseconds to wait after clicking + to connect to Y-Comm (SWSH).")]
     public int ExtraTimeConnectOnline { get; set; }
 
+    [Category(Misc), Description("Extra time in milliseconds to wait before capturing the adventure-start route screenshot.")]
+    public int ExtraTimeAdventureScreenshot { get; set; }
+
     [Category(Misc), Description("Number of times to attempt reconnecting to a socket connection after a connection is lost. Set this to -1 to try indefinitely.")]
     public int ReconnectAttempts { get; set; } = 30;
 

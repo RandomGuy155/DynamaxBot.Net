@@ -428,6 +428,13 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             : $"Waiting for {request?.UserName ?? "player"} to join lobby ({raidCode})...");
         var baselineRental = await ReadRentalOnce(token).ConfigureAwait(false);
         var raidStarted = false;
+        var lobbyWaitSeconds = Hub.Config.DynamaxAdventure.LobbyWaitSeconds;
+        var lobbyStopwatch = Stopwatch.StartNew();
+        var knownGuests = new Dictionary<ulong, string>();
+        var readyGuests = new HashSet<ulong>();
+        var consecutiveEmptyChecks = 0;
+        var consecutiveAllReadyChecks = 0;
+        DateTimeOffset? lastEarlyStartAttempt = null;
         for (int w = 0; w < 170; w++)
         {
             var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
@@ -441,14 +448,111 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (isRandomRaid && GetOrCreateRaidManager().QueueCount > 0)
             {
                 Log("Raid request received. Closing random lobby.");
-                for (int b = 0; b < 30 && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); b++)
-                {
-                    await Click(B, 1_000, token).ConfigureAwait(false);
-                    if (b % 5 == 4)
-                        await Click(A, 1_000, token).ConfigureAwait(false);
-                }
-                return;
+                if (await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
+                    return;
+
+                raidStarted = true;
+                break;
             }
+
+            var lobbyState = await ReadLairLobbyState(token).ConfigureAwait(false);
+            var lobbyDisplayChanged = false;
+
+            // Log player joins, leaves, and ready-up changes.
+            foreach (var (sid, name) in lobbyState.RemotePlayers)
+            {
+                if (!knownGuests.ContainsKey(sid))
+                {
+                    knownGuests[sid] = name;
+                    lobbyDisplayChanged = true;
+                    Log($"Player joined lobby: {name} ({lobbyState.PlayerCount}/4)");
+                }
+            }
+
+            foreach (var sid in knownGuests.Keys.ToList())
+            {
+                if (!lobbyState.StationIds.Contains(sid))
+                {
+                    var leftName = knownGuests[sid];
+                    knownGuests.Remove(sid);
+                    readyGuests.Remove(sid);
+                    lobbyDisplayChanged = true;
+                    Log($"Player left lobby: {leftName} ({lobbyState.PlayerCount}/4)");
+                }
+            }
+
+            if (lobbyState.ChikaNetValid && knownGuests.Count > 0)
+            {
+                var totalGuests = Math.Max(knownGuests.Count, lobbyState.PlayerCount - 1);
+                var currentReadyCount = knownGuests.Keys.Count(sid => lobbyState.ReadyByStation.TryGetValue(sid, out var r) && r);
+                foreach (var (sid, name) in knownGuests)
+                {
+                    var isReady = lobbyState.ReadyByStation.TryGetValue(sid, out var r) && r;
+                    if (isReady && readyGuests.Add(sid))
+                        Log($"{name} is ready ({currentReadyCount}/{totalGuests}).");
+                    else if (!isReady && readyGuests.Remove(sid))
+                        Log($"{name} is no longer ready ({currentReadyCount}/{totalGuests}).");
+                }
+            }
+
+            if (lobbyDisplayChanged)
+            {
+                var joinedDisplay = knownGuests.Values.ToList();
+                var displayCount = Math.Max(lobbyState.PlayerCount, joinedDisplay.Count + 1);
+                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(displayCount, joinedDisplay).ConfigureAwait(false);
+            }
+
+            if (lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds)
+            {
+                if (isRandomRaid && lobbyState.PlayerCount <= 1)
+                {
+                    consecutiveAllReadyChecks = 0;
+                    consecutiveEmptyChecks++;
+                    if (consecutiveEmptyChecks >= 2)
+                    {
+                        Log($"No other players joined after {lobbyWaitSeconds}s. Leaving lobby.");
+                        if (await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
+                        {
+                            await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+                            return;
+                        }
+
+                        raidStarted = true;
+                        break;
+                    }
+                }
+                else if (lobbyState.AllGuestsReady)
+                {
+                    consecutiveEmptyChecks = 0;
+                    if (!lobbyState.SelfReady)
+                    {
+                        consecutiveAllReadyChecks++;
+                        var canAttempt = lastEarlyStartAttempt == null || (DateTimeOffset.UtcNow - lastEarlyStartAttempt.Value).TotalSeconds >= 5;
+                        if (consecutiveAllReadyChecks >= 2 && canAttempt)
+                        {
+                            var playerNames = string.Join(", ", lobbyState.RemotePlayers.Values);
+                            Log($"All joined players are ready ({playerNames}). Starting raid early...");
+                            lastEarlyStartAttempt = DateTimeOffset.UtcNow;
+
+                            await Click(A, 1_500, token).ConfigureAwait(false);
+                            if (lobbyState.PlayerCount < 4)
+                            {
+                                // Fewer than 4 trainers prompts a Yes/No dialog with Yes already highlighted.
+                                var rentalAfterA = await ReadRentalOnce(token).ConfigureAwait(false);
+                                var startedAfterA = rentalAfterA != null && (baselineRental == null || rentalAfterA.EncryptionConstant != baselineRental.EncryptionConstant);
+                                if (!startedAfterA && !await IsRaidRunning(token).ConfigureAwait(false))
+                                    await Click(A, 1_500, token).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    consecutiveEmptyChecks = 0;
+                    consecutiveAllReadyChecks = 0;
+                }
+            }
+
             await Task.Delay(1_000, token).ConfigureAwait(false);
         }
 
@@ -476,6 +580,26 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
 
         await PlayOnlineRaid(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ExitLobbyToOverworld(PK8? baselineRental, CancellationToken token)
+    {
+        for (int b = 0; b < 30; b++)
+        {
+            if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
+                return true;
+
+            var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
+            var newRental = rentalNow != null && (baselineRental == null || rentalNow.EncryptionConstant != baselineRental.EncryptionConstant);
+            if (newRental || await IsOnLairRouteMap(token).ConfigureAwait(false) || await IsRaidRunning(token).ConfigureAwait(false))
+                return false;
+
+            await Click(B, 1_000, token).ConfigureAwait(false);
+            if (b % 5 == 4)
+                await Click(A, 1_000, token).ConfigureAwait(false);
+        }
+
+        return await IsOnOverworld(Hub.Config, token).ConfigureAwait(false);
     }
 
     private async Task HandleUnjoinedLobbyAsync(LairSpecies requestedSpecies, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
@@ -523,7 +647,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             {
                 adventureStartLogged = true;
                 // Wait for the route map to finish panning up to the boss silhouette at the top.
-                await Task.Delay(6_000, token).ConfigureAwait(false);
+                var screenshotDelay = Math.Max(0, 6_000 + Hub.Config.Timings.ExtraTimeAdventureScreenshot);
+                await Task.Delay(screenshotDelay, token).ConfigureAwait(false);
                 var adventureShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
                 var bossName = requestedSpecies != LairSpecies.None
                     ? requestedSpecies.ToString()

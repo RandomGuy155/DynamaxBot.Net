@@ -13,6 +13,9 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Online"), Description("Failsafe: if a raid is still running this many minutes after it started, close and restart the game so the bot can't stay stuck. Set to 0 to disable.")]
     public int RaidTimeLimitMinutes { get; set; } = 40;
 
+    [Category("Online"), Description("Wait this many seconds in a lobby before acting: on idle lobbies with no other players, leave early; on any lobby where all joined players are ready, start the raid early. Set to 0 to disable (wait the full ~3 minutes).")]
+    public int LobbyWaitSeconds { get; set; } = 90;
+
     [Category("Online"), Description("Link code behavior for random raids: RaidAlwaysOpen, RaidAlwaysCoded, or RemakeOpen (coded first, reopen with no code if empty).")]
     public LairLobbyMode LobbyMode { get; set; } = LairLobbyMode.RaidAlwaysOpen;
 

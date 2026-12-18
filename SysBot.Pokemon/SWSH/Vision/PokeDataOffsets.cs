@@ -45,11 +45,17 @@ public static class PokeDataOffsets
     // The trailing 0 dereferences the last pointer, yielding the address of the ball item ID.
     public static readonly long[] LairBallSelectionPointer = [0x2951270, 0x1D8, 0x818, 0x2B0, 0x2E0, 0x200, 0x0];
 
+    // Pointer chain from main to the ChikaMatching network object (ready flags at +0x6C8, local ready at +0xB0, lobby timer at +0x70/+0xBD0).
+    // While the lobby UI scene is active on top of ChikaAdventureScene, the parent hop (+0x60) reaches ChikaAdventureScene.
+    public static readonly long[] LairLobbyChikaNetPointer = [0x26365B8, 0x68, 0x78, 0x60, 0x10C0, 0x0];
+
     // Main-relative offsets.
     public const uint demageOutputOffset = 0x007E37F0;
     public const uint LairRouteMap = 0x2977BA8;
     public const uint LairRewards = 0x2977BC0;
     public const uint LairWait = 0x2566790;
+    public const uint LairLobbyStationManager = 0x2982A28;
+    public const uint LairLobbyNetPlayerManager = 0x2975C70;
 
     // Pointer chain from main (LairRewards) to each of the 4 reward Pokémon slots on the final selection screen.
     public static long[] GetLairResultPointer(int slot) => [LairRewards, 0x1B0, 0x68, 0x58 + (0x08 * slot), 0x58, 0x0];

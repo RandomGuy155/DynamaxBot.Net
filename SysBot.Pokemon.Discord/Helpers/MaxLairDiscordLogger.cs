@@ -20,6 +20,18 @@ public sealed class MaxLairDiscordLogger
 
     private readonly DiscordSocketClient _client;
     private readonly DynamaxAdventureConfig _config;
+    private readonly Lock _lobbyLock = new();
+    private ActiveLobbyEmbed? _activeLobby;
+    private List<IUserMessage> _activeLobbyMessages = [];
+
+    private sealed record ActiveLobbyEmbed(
+        string Title,
+        string BossName,
+        string RaidCode,
+        string? HostName,
+        bool IsOpen,
+        bool HasShot,
+        DateTimeOffset Timestamp);
 
     public MaxLairDiscordLogger(DiscordSocketClient client, DynamaxAdventureConfig config)
     {
@@ -85,6 +97,35 @@ public sealed class MaxLairDiscordLogger
         }
     }
 
+    private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int playerCount, IReadOnlyList<string> joinedPlayers)
+    {
+        var clampedCount = Math.Clamp(playerCount, 1, 4);
+        var embedBuilder = new EmbedBuilder()
+            .WithTitle(info.Title)
+            .WithColor(Color.Blue)
+            .AddField("Boss Pokemon", info.BossName, true)
+            .AddField("Raid Code", info.IsOpen ? "None (open lobby)" : $"`{info.RaidCode}`", true);
+
+        if (!string.IsNullOrEmpty(info.HostName))
+            embedBuilder.AddField("Host", info.HostName, true);
+
+        List<string> roster = [];
+        if (!string.IsNullOrEmpty(info.HostName))
+            roster.Add($"{info.HostName} (Host)");
+        roster.AddRange(joinedPlayers);
+        var playersValue = roster.Count > 0 ? string.Join(", ", roster) : "Waiting for players...";
+
+        embedBuilder
+            .AddField($"Players ({clampedCount}/4)", playersValue, false)
+            .AddField("Status", info.IsOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
+            .WithTimestamp(info.Timestamp);
+
+        if (info.HasShot)
+            embedBuilder.WithImageUrl("attachment://lobby.jpg");
+
+        return embedBuilder.Build();
+    }
+
     /// <summary>
     /// Log raid start with lobby information and screenshot.
     /// </summary>
@@ -92,6 +133,12 @@ public sealed class MaxLairDiscordLogger
     {
         try
         {
+            lock (_lobbyLock)
+            {
+                _activeLobby = null;
+                _activeLobbyMessages = [];
+            }
+
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
@@ -101,39 +148,76 @@ public sealed class MaxLairDiscordLogger
             var requestTitle = string.IsNullOrWhiteSpace(requester) ? "Raid Starting!" : $"{requester}'s raid";
             var hasShot = lobbyScreenshot is { Length: > 0 };
 
-            var embedBuilder = new EmbedBuilder()
-                .WithTitle(isOpen ? "Open Lobby!" : requestTitle)
-                .WithColor(Color.Blue)
-                .AddField("Boss Pokemon", bossName, true)
-                .AddField("Raid Code", isOpen ? "None (open lobby)" : $"`{raidCode}`", true);
+            var lobbyInfo = new ActiveLobbyEmbed(
+                isOpen ? "Open Lobby!" : requestTitle,
+                bossName,
+                raidCode,
+                hostName,
+                isOpen,
+                hasShot,
+                DateTimeOffset.UtcNow);
 
-            if (!string.IsNullOrEmpty(hostName))
-                embedBuilder.AddField("Host", hostName, true);
-
-            embedBuilder
-                .AddField("Status", isOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
-                .WithTimestamp(DateTimeOffset.UtcNow);
-
-            if (hasShot)
-                embedBuilder.WithImageUrl("attachment://lobby.jpg");
-
-            var embed = embedBuilder.Build();
+            var embed = BuildLobbyEmbed(lobbyInfo, 1, []);
+            List<IUserMessage> posted = new(channels.Count);
             foreach (var channel in channels)
             {
                 if (hasShot)
                 {
                     await using var stream = new MemoryStream(lobbyScreenshot!);
-                    await channel.SendFileAsync(stream, "lobby.jpg", embed: embed).ConfigureAwait(false);
+                    posted.Add(await channel.SendFileAsync(stream, "lobby.jpg", embed: embed).ConfigureAwait(false));
                 }
                 else
                 {
-                    await channel.SendMessageAsync(embed: embed).ConfigureAwait(false);
+                    posted.Add(await channel.SendMessageAsync(embed: embed).ConfigureAwait(false));
                 }
+            }
+
+            lock (_lobbyLock)
+            {
+                _activeLobby = lobbyInfo;
+                _activeLobbyMessages = posted;
             }
         }
         catch (Exception ex)
         {
             LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+        }
+    }
+
+    /// <summary>
+    /// Update the active lobby embed(s) in place with the current player count and trainer names.
+    /// </summary>
+    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers)
+    {
+        try
+        {
+            ActiveLobbyEmbed? lobbyInfo;
+            List<IUserMessage> messages;
+            lock (_lobbyLock)
+            {
+                lobbyInfo = _activeLobby;
+                messages = [.. _activeLobbyMessages];
+            }
+
+            if (lobbyInfo == null || messages.Count == 0)
+                return;
+
+            var embed = BuildLobbyEmbed(lobbyInfo, playerCount, joinedPlayers);
+            foreach (var msg in messages)
+            {
+                try
+                {
+                    await msg.ModifyAsync(m => m.Embed = embed).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    LogUtil.LogError($"Discord lobby embed update error: {ex.Message}", nameof(MaxLairDiscordLogger));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogUtil.LogError($"Discord lobby embed update error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
@@ -144,6 +228,11 @@ public sealed class MaxLairDiscordLogger
     {
         try
         {
+            lock (_lobbyLock)
+            {
+                _activeLobby = null;
+                _activeLobbyMessages = [];
+            }
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;

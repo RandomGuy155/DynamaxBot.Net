@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using PKHeX.Core;
@@ -188,6 +189,128 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
 
     public async Task<bool> IsInLairWait(CancellationToken token) => (await SwitchConnection.ReadBytesMainAsync(LairWait, 1, token).ConfigureAwait(false))[0] == 0;
 
+    public async Task<LairLobbyState> ReadLairLobbyState(CancellationToken token)
+    {
+        var stationIds = new List<ulong>();
+        var playerCount = 0;
+
+        var smBytes = await SwitchConnection.ReadBytesMainAsync(LairLobbyStationManager, 8, token).ConfigureAwait(false);
+        var smPtr = smBytes.Length >= 8 ? BitConverter.ToUInt64(smBytes, 0) : 0;
+        if (smPtr >= 0x100000)
+        {
+            var hdr = await SwitchConnection.ReadBytesAbsoluteAsync(smPtr + 0x198, 24, token).ConfigureAwait(false);
+            if (hdr.Length >= 24)
+            {
+                var cur = BitConverter.ToUInt64(hdr, 8);
+                playerCount = (int)BitConverter.ToUInt64(hdr, 16);
+                if (playerCount <= 1)
+                    return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false);
+
+                var sentinel = smPtr + 0x198;
+                for (int steps = 0; cur >= 0x100000 && cur != sentinel && steps < 8; steps++)
+                {
+                    var node = await SwitchConnection.ReadBytesAbsoluteAsync(cur, 24, token).ConfigureAwait(false);
+                    if (node.Length < 24)
+                        break;
+                    stationIds.Add(BitConverter.ToUInt64(node, 16));
+                    cur = BitConverter.ToUInt64(node, 8);
+                }
+            }
+        }
+
+        if (playerCount <= 1)
+            return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false);
+
+        var activeStations = new HashSet<ulong>(stationIds);
+        var remotePlayers = new Dictionary<ulong, string>();
+        var nmBytes = await SwitchConnection.ReadBytesMainAsync(LairLobbyNetPlayerManager, 8, token).ConfigureAwait(false);
+        var nmPtr = nmBytes.Length >= 8 ? BitConverter.ToUInt64(nmBytes, 0) : 0;
+        if (nmPtr >= 0x100000)
+        {
+            const int slotSize = 0x38;
+            const int maxSlots = 8;
+            var block = await SwitchConnection.ReadBytesAbsoluteAsync(nmPtr + 0x140, maxSlots * slotSize, token).ConfigureAwait(false);
+            if (block.Length >= maxSlots * slotSize)
+            {
+                for (int i = 0; i < maxSlots; i++)
+                {
+                    var off = i * slotSize;
+                    if (block[off] == 0)
+                        continue;
+
+                    var netPlayerPtr = BitConverter.ToUInt64(block, off + 0x10);
+                    var stationId = BitConverter.ToUInt64(block, off + 0x30);
+                    if (netPlayerPtr < 0x100000 || (activeStations.Count > 0 && !activeStations.Contains(stationId)))
+                        continue;
+
+                    var rawName = await SwitchConnection.ReadBytesAbsoluteAsync(netPlayerPtr + 0x110, 26, token).ConfigureAwait(false);
+                    var name = DecodeUtf16Z(rawName);
+                    if (!string.IsNullOrWhiteSpace(name))
+                        remotePlayers[stationId] = name;
+                }
+            }
+        }
+
+        var (chikaNet, selfReady) = await ResolveChikaNetAsync(token).ConfigureAwait(false);
+        var readyByStation = new Dictionary<ulong, bool>();
+        if (chikaNet != 0)
+        {
+            var vpBytes = await SwitchConnection.ReadBytesAbsoluteAsync(chikaNet + 0x6C8, 8, token).ConfigureAwait(false);
+            var vecPtr = vpBytes.Length >= 8 ? BitConverter.ToUInt64(vpBytes, 0) : 0;
+            if (vecPtr >= 0x100000)
+            {
+                var vecHdr = await SwitchConnection.ReadBytesAbsoluteAsync(vecPtr, 16, token).ConfigureAwait(false);
+                if (vecHdr.Length >= 16)
+                {
+                    var begin = BitConverter.ToUInt64(vecHdr, 0);
+                    var end = BitConverter.ToUInt64(vecHdr, 8);
+                    var byteLen = end > begin ? end - begin : 0;
+                    if (begin >= 0x100000 && byteLen is >= 16 and <= 256)
+                    {
+                        var buf = await SwitchConnection.ReadBytesAbsoluteAsync(begin, (int)byteLen, token).ConfigureAwait(false);
+                        for (int off = 0; off + 16 <= buf.Length; off += 16)
+                        {
+                            var sid = BitConverter.ToUInt64(buf, off);
+                            var rdy = BitConverter.ToUInt32(buf, off + 8);
+                            readyByStation[sid] = rdy != 0;
+                        }
+                    }
+                }
+            }
+        }
+
+        return new LairLobbyState(playerCount, stationIds, remotePlayers, readyByStation, selfReady, chikaNet != 0);
+    }
+
+    private async Task<(ulong ChikaNet, bool SelfReady)> ResolveChikaNetAsync(CancellationToken token)
+    {
+        var (valid, addr) = await ValidatePointerAll(LairLobbyChikaNetPointer, token).ConfigureAwait(false);
+        if (!valid || addr < 0x100000)
+            return (0, false);
+
+        var maxTimerBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0xBD0, 4, token).ConfigureAwait(false);
+        var timerBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0x70, 4, token).ConfigureAwait(false);
+        var selfRdyBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0xB0, 4, token).ConfigureAwait(false);
+        if (maxTimerBytes.Length < 4 || timerBytes.Length < 4 || selfRdyBytes.Length < 4)
+            return (0, false);
+
+        var maxTimer = BitConverter.ToUInt32(maxTimerBytes, 0);
+        var timer = BitConverter.ToUInt32(timerBytes, 0);
+        var selfRdy = BitConverter.ToUInt32(selfRdyBytes, 0);
+        return maxTimer is >= 30 and <= 300 && timer <= maxTimer && selfRdy <= 1
+            ? (addr, selfRdy != 0)
+            : (0, false);
+    }
+
+    private static string DecodeUtf16Z(byte[] raw)
+    {
+        if (raw.Length < 2)
+            return string.Empty;
+        var decoded = Encoding.Unicode.GetString(raw);
+        var nul = decoded.IndexOf('\0');
+        return nul >= 0 ? decoded[..nul] : decoded;
+    }
+
     public async Task<bool> IsOnLairRouteMap(CancellationToken token)
     {
         var data = await SwitchConnection.ReadBytesMainAsync(LairRouteMap, 8, token).ConfigureAwait(false);
@@ -218,5 +341,30 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         var miscScreen = await GetLairMiscScreen(token).ConfigureAwait(false);
         var onRouteMap = await IsOnLairRouteMap(token).ConfigureAwait(false);
         return (inEndList, miscScreen, onRouteMap);
+    }
+}
+
+public readonly record struct LairLobbyState(
+    int PlayerCount,
+    IReadOnlyList<ulong> StationIds,
+    IReadOnlyDictionary<ulong, string> RemotePlayers,
+    IReadOnlyDictionary<ulong, bool> ReadyByStation,
+    bool SelfReady,
+    bool ChikaNetValid)
+{
+    public bool AllGuestsReady
+    {
+        get
+        {
+            if (!ChikaNetValid || PlayerCount < 2 || RemotePlayers.Count != PlayerCount - 1)
+                return false;
+
+            foreach (var stationId in RemotePlayers.Keys)
+            {
+                if (!ReadyByStation.TryGetValue(stationId, out var ready) || !ready)
+                    return false;
+            }
+            return true;
+        }
     }
 }
