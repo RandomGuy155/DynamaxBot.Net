@@ -33,7 +33,10 @@ public sealed class MaxLairDiscordLogger
         string? HostName,
         bool IsOpen,
         bool HasShot,
-        DateTimeOffset Timestamp);
+        DateTimeOffset Timestamp,
+        int AttemptedAdventures,
+        int WonAdventures,
+        int LostAdventures);
 
     public MaxLairDiscordLogger(DiscordSocketClient client, DynamaxAdventureConfig config)
     {
@@ -118,6 +121,7 @@ public sealed class MaxLairDiscordLogger
         embedBuilder
             .AddField($"Players ({clampedCount}/3)", playersValue, false)
             .AddField("Status", info.IsOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
+            .WithFooter($"Adventures: {info.AttemptedAdventures} | Wins: {info.WonAdventures} | Losses: {info.LostAdventures}")
             .WithTimestamp(info.Timestamp);
 
         if (!string.IsNullOrEmpty(imageAttachmentName))
@@ -156,7 +160,10 @@ public sealed class MaxLairDiscordLogger
                 hostName,
                 isOpen,
                 hasShot,
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow,
+                _config.AttemptedAdventures,
+                _config.WonAdventures,
+                _config.LostAdventures);
 
             var embed = BuildLobbyEmbed(lobbyInfo, 0, [], hasShot ? "lobby.jpg" : null);
             List<IUserMessage> posted = new(channels.Count);

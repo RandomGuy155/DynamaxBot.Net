@@ -76,7 +76,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private readonly PokeRaidHub<PK8> Hub = hub;
     private readonly LairMoveData lairMoves = new();
 
-    private int completedAdventures;
     private string hostName = string.Empty;
     private string raidCode = string.Empty;
     private ulong speciesSelectorAddress;
@@ -587,15 +586,23 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 {
                     var isReady = lobbyState.ReadyByStation.TryGetValue(sid, out var r) && r;
                     if (isReady && readyGuests.Add(sid))
+                    {
+                        lobbyDisplayChanged = true;
                         Log($"{name} is ready ({currentReadyCount}/{totalGuests}).");
+                    }
                     else if (!isReady && readyGuests.Remove(sid))
+                    {
+                        lobbyDisplayChanged = true;
                         Log($"{name} is no longer ready ({currentReadyCount}/{totalGuests}).");
+                    }
                 }
             }
 
             if (lobbyDisplayChanged)
             {
-                var joinedDisplay = knownGuests.Values.ToList();
+                var joinedDisplay = knownGuests
+                    .Select(kvp => readyGuests.Contains(kvp.Key) ? $"✅ {kvp.Value}" : kvp.Value)
+                    .ToList();
                 var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
                 var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
                 await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(joinedCount, joinedDisplay, updatedShot).ConfigureAwait(false);
@@ -727,6 +734,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var dynamaxUsed = false;
         var moveChosen = false;
         var adventureStartLogged = false;
+        var adventureAttemptRecorded = false;
+        var bossDefeated = false;
         ushort lastMiscScreen = 0;
 
         Log("Online raid battle sequence started.");
@@ -745,6 +754,11 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (!adventureStartLogged && raidCount == 1 && onRouteMap)
             {
                 adventureStartLogged = true;
+                if (!adventureAttemptRecorded)
+                {
+                    adventureAttemptRecorded = true;
+                    Hub.Config.DynamaxAdventure.AddAttempt();
+                }
                 // Wait for the route map to finish panning up to the boss silhouette at the top.
                 var screenshotDelay = Math.Max(0, 6_000 + Hub.Config.Timings.ExtraTimeAdventureScreenshot);
                 await Task.Delay(screenshotDelay, token).ConfigureAwait(false);
@@ -766,6 +780,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (raidLimitMs > 0 && raidStopwatch.ElapsedMilliseconds > raidLimitMs)
             {
                 Log($"The raid has been running for over {Hub.Config.DynamaxAdventure.RaidTimeLimitMinutes} minutes. Restarting the game to avoid getting stuck.");
+                if (adventureAttemptRecorded)
+                    Hub.Config.DynamaxAdventure.AddLoss();
                 await RestartGameAfterTimeout(token).ConfigureAwait(false);
                 return;
             }
@@ -805,6 +821,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
             if (miscScreen == LairCatchScreen)
             {
+                if (raidCount == 5)
+                    bossDefeated = true;
                 await HandleOnlineCatch(raidCount, currentEncounter, token).ConfigureAwait(false);
                 battleStopwatch.Restart();
                 continue;
@@ -854,6 +872,11 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             }
             else if (nowInBattle && !inBattle)
             {
+                if (!adventureAttemptRecorded)
+                {
+                    adventureAttemptRecorded = true;
+                    Hub.Config.DynamaxAdventure.AddAttempt();
+                }
                 var pk = await ReadUntilPresent(RaidPokemonOffset, 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
                 var battleName = pk != null ? $"{(Species)pk.Species}" : "Unknown";
                 Log($"Battle {raidCount}: {battleName}");
@@ -903,6 +926,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             return;
         }
 
+        if (lost && raidCount > 1 && adventureAttemptRecorded)
+        {
+            var totalLosses = Hub.Config.DynamaxAdventure.AddLoss();
+            Log($"Online adventure lost (total losses: {totalLosses}).");
+        }
+
         if (!lost)
         {
             var selection = 0;
@@ -911,10 +940,16 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             for (int i = 0; i < 4; i++)
             {
                 var result = await ReadLairResult(i, token).ConfigureAwait(false);
-                if (result == null || !result.IsShiny)
+                if (result == null)
                     continue;
 
                 var isLegendary = result.Species != 0 && Enum.IsDefined((LairSpecies)result.Species);
+                if (isLegendary)
+                    bossDefeated = true;
+
+                if (!result.IsShiny)
+                    continue;
+
                 if (shinyReward == null || (isLegendary && !shinyIsLegendary))
                 {
                     selection = i + 1;
@@ -922,8 +957,16 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     shinyIsLegendary = isLegendary;
                 }
             }
-            completedAdventures++;
-            Log($"Online adventure {completedAdventures} completed.");
+            if (bossDefeated)
+            {
+                var totalWins = Hub.Config.DynamaxAdventure.AddWin();
+                Log($"Online adventure {totalWins} won.");
+            }
+            else if (adventureAttemptRecorded)
+            {
+                var totalLosses = Hub.Config.DynamaxAdventure.AddLoss();
+                Log($"Adventure ended before defeating the boss (total losses: {totalLosses}).");
+            }
 
             if (selection > 0)
             {

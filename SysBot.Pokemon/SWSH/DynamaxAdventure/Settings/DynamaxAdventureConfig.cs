@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Threading;
 using SysBot.Base;
 
 namespace SysBot.Pokemon;
@@ -57,4 +58,21 @@ public class DynamaxAdventureConfig : IBotStateSettings
 
     [Category("Max Lair"), Description("Pick the move that does the most estimated damage each turn instead of always using the highlighted move.")]
     public bool SmartMoveSelection { get; set; } = true;
+
+    private int _attemptedAdventures;
+    private int _wonAdventures;
+    private int _lostAdventures;
+
+    [Category("Stats"), Description("Total number of Dynamax Adventures attempted.")]
+    public int AttemptedAdventures { get => _attemptedAdventures; set => _attemptedAdventures = value; }
+
+    [Category("Stats"), Description("Total number of Dynamax Adventures won (boss defeated).")]
+    public int WonAdventures { get => _wonAdventures; set => _wonAdventures = value; }
+
+    [Category("Stats"), Description("Total number of Dynamax Adventures lost or timed out before defeating the boss.")]
+    public int LostAdventures { get => _lostAdventures; set => _lostAdventures = value; }
+
+    public int AddAttempt() => Interlocked.Increment(ref _attemptedAdventures);
+    public int AddWin() => Interlocked.Increment(ref _wonAdventures);
+    public int AddLoss() => Interlocked.Increment(ref _lostAdventures);
 }
