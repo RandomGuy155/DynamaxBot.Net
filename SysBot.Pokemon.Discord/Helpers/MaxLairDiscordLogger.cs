@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -76,7 +75,7 @@ public sealed class MaxLairDiscordLogger
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Shiny counter file error: {ex.Message}");
+                LogUtil.LogError($"Shiny counter file error: {ex.Message}", nameof(MaxLairDiscordLogger));
             }
         }
     }
@@ -95,7 +94,7 @@ public sealed class MaxLairDiscordLogger
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"Shiny counter error: {ex.Message}");
+                LogUtil.LogError($"Shiny counter error: {ex.Message}", nameof(MaxLairDiscordLogger));
                 count++;
             }
             return count;
@@ -109,7 +108,7 @@ public sealed class MaxLairDiscordLogger
             .WithTitle(info.Title)
             .WithColor(Color.Blue)
             .AddField("Boss Pokemon", info.BossName, true)
-            .AddField("Raid Code", info.IsOpen ? "None (open lobby)" : $"`{info.RaidCode}`", true);
+            .AddField("Raid Code", info.IsOpen ? "Open Lobby" : $"`{info.RaidCode}`", true);
 
         var displayHost = !string.IsNullOrEmpty(hostNameOverride) ? hostNameOverride : info.HostName;
         if (!string.IsNullOrEmpty(displayHost))
@@ -189,12 +188,12 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+            LogUtil.LogError($"Discord lobby start embed error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
     /// <summary>
-    /// Update the active lobby embed(s) in place with the current player count, trainer names, and optional updated screenshot.
+    /// Update the active lobby embed(s) in place with the current player count, trainer names, optional host override, and optional updated screenshot.
     /// </summary>
     public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null, string? hostNameOverride = null)
     {
@@ -279,7 +278,7 @@ public sealed class MaxLairDiscordLogger
                 embedBuilder.AddField("Host", hostName, true);
 
             embedBuilder
-                .AddField("Status", "Lobby closed — adventure is underway!", false)
+                .AddField("Status", "Adventure is underway!", false)
                 .WithTimestamp(DateTimeOffset.UtcNow);
 
             if (hasShot)
@@ -301,7 +300,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+            LogUtil.LogError($"Discord adventure start embed error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
@@ -343,7 +342,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+            LogUtil.LogError($"Discord battle embed error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 
@@ -393,7 +392,7 @@ public sealed class MaxLairDiscordLogger
         }
         catch (Exception ex)
         {
-            LogUtil.LogError($"Discord raid log error: {ex.Message}", nameof(MaxLairDiscordLogger));
+            LogUtil.LogError($"Discord shiny reward embed error: {ex.Message}", nameof(MaxLairDiscordLogger));
         }
     }
 }

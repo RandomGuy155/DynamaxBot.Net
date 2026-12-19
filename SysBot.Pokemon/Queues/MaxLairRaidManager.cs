@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using SysBot.Base;
 
 namespace SysBot.Pokemon;
 
@@ -60,7 +60,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"User notify error: {ex.Message}");
+            LogUtil.LogError($"User notify error: {ex.Message}", nameof(MaxLairRaidManager));
             return false;
         }
     }
@@ -76,7 +76,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Adventure start logging error: {ex.Message}");
+            LogUtil.LogError($"Adventure start logging error: {ex.Message}", nameof(MaxLairRaidManager));
         }
     }
 
@@ -90,7 +90,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Battle logging error: {ex.Message}");
+            LogUtil.LogError($"Battle logging error: {ex.Message}", nameof(MaxLairRaidManager));
         }
     }
 
@@ -104,7 +104,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Shiny logging error: {ex.Message}");
+            LogUtil.LogError($"Shiny logging error: {ex.Message}", nameof(MaxLairRaidManager));
         }
     }
 
@@ -119,7 +119,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Discord logging error: {ex.Message}");
+            LogUtil.LogError($"Discord logging error: {ex.Message}", nameof(MaxLairRaidManager));
         }
     }
 
@@ -134,7 +134,7 @@ public sealed class MaxLairRaidManager
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Lobby embed update error: {ex.Message}");
+            LogUtil.LogError($"Lobby embed update error: {ex.Message}", nameof(MaxLairRaidManager));
         }
     }
 
@@ -172,18 +172,12 @@ public sealed class MaxLairRaidManager
         }
     }
 
-    /// <summary>
-    /// Add a raid request to the queue.
-    /// </summary>
     public void EnqueueRaid(MaxLairRaidRequest request)
     {
         lock (_queueLock)
             _raidQueue.Enqueue(request);
     }
 
-    /// <summary>
-    /// Get the next raid request.
-    /// </summary>
     public MaxLairRaidRequest? GetNextRaid()
     {
         lock (_queueLock)
@@ -198,14 +192,8 @@ public sealed class MaxLairRaidManager
 
     public void ClearCurrentRaid() => CurrentRaid = null;
 
-    /// <summary>
-    /// Set online status.
-    /// </summary>
     public void SetOnlineStatus(bool online) => _isOnline = online;
 
-    /// <summary>
-    /// Clear all queued raids.
-    /// </summary>
     public void ClearQueue()
     {
         lock (_queueLock)

@@ -34,15 +34,12 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
 
     public async Task<SAV8SWSH> IdentifyTrainer(CancellationToken token)
     {
-        // Check if botbase is on the correct version or later.
         await VerifyBotbaseVersion(token).ConfigureAwait(false);
 
-        // Check title so we can warn if mode is incorrect.
         string title = await SwitchConnection.GetTitleID(token).ConfigureAwait(false);
         if (title is not (SwordID or ShieldID))
             throw new Exception($"{title} is not a valid SWSH title. Is your mode correct?");
 
-        // Verify the game version.
         var gameVersion = await SwitchConnection.GetGameInfo("version", token).ConfigureAwait(false);
         if (!gameVersion.Equals(SWSHGameVersion, StringComparison.Ordinal))
             throw new Exception($"Game version is not supported. Expected version {SWSHGameVersion}, and current game version is {gameVersion}.");
@@ -54,7 +51,7 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         if (!IsValidTrainerData())
         {
             await CheckForRAMShiftingApps(token).ConfigureAwait(false);
-            throw new Exception("Refer to the SysBot.NET wiki (https://github.com/kwsch/SysBot.NET/wiki/Troubleshooting) for more information.");
+            throw new Exception("Refer to the SysBot.NET wiki (https://github.com/RandomGuy155/DynamaxBot.Net/wiki/Troubleshooting) for more information.");
         }
 
         var options = await GetGameOptions(token).ConfigureAwait(false);
@@ -105,7 +102,6 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
     public async Task CloseGame(PokeBotHubConfig config, CancellationToken token)
     {
         var timing = config.Timings;
-        // Close out of the game
         await Click(HOME, 2_000 + timing.ExtraTimeReturnHome, token).ConfigureAwait(false);
         await Click(X, 1_000, token).ConfigureAwait(false);
         await Click(A, 5_000 + timing.ExtraTimeCloseGame, token).ConfigureAwait(false);
@@ -115,10 +111,9 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
     public async Task StartGame(PokeBotHubConfig config, CancellationToken token)
     {
         var timing = config.Timings;
-        // Open game.
         await Click(A, 1_000 + timing.ExtraTimeLoadProfile, token).ConfigureAwait(false);
         // Menus here can go in the order: Update Prompt -> Profile -> DLC check -> Unable to use DLC.
-        //  The user can optionally turn on the setting if they know of a breaking system update incoming.
+        // The user can optionally turn on the setting if they know of a breaking system update incoming.
         if (timing.AvoidSystemUpdate)
         {
             await Click(DUP, 0_600, token).ConfigureAwait(false);

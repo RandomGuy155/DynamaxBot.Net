@@ -4,7 +4,7 @@
 ## Disclaimer:
 This project has no official support channels
 
-This bot allows users to automate Dynamax Adventures in Pokémon Sword and Shield.
+This bot allows users to automate Dynamax Adventures in Pokémon Sword and Shield while allowing user requests specific boss routes from Discord via slash Commands
 
 Check the [Wiki](https://github.com/RandomGuy155/DynamaxBot.Net.wiki) for a detailed explaination on what it can do.
 

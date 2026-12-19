@@ -92,14 +92,10 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private LairSpecies lastConfiguredStartingBoss = LairSpecies.None;
     private bool usedConfiguredStartingBoss;
 
-    private const uint StandardDamage = 0x7900E808;
-    private const uint AlteredDamage = 0x7900E81F;
-
     public static MaxLairRaidManager GetOrCreateRaidManager() => _raidManager ??= new MaxLairRaidManager();
 
     public override async Task MainLoop(CancellationToken token)
     {
-        Log("Identifying trainer data of the host console.");
         var trainer = await IdentifyTrainer(token).ConfigureAwait(false);
         hostName = trainer.OT;
 
@@ -114,7 +110,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
         catch (Exception e)
         {
-            Log(e.Message);
+            Log($"Error in {nameof(DynamaxAdventureBot)}: {e.Message}");
         }
 
         Log($"Ending {nameof(DynamaxAdventureBot)} loop.");
@@ -150,8 +146,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private async Task OnlineLairLoop(CancellationToken token)
     {
         var manager = GetOrCreateRaidManager();
-
-        Log("Max Lair Online mode activated. Waiting for raid requests...");
         manager.SetOnlineStatus(true);
         currentIdleBoss = LairSpecies.None;
         lastConfiguredStartingBoss = LairSpecies.None;
@@ -160,9 +154,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         try
         {
             await ResolveLairBossSlotAddressAsync(token).ConfigureAwait(false);
-
-            // 1HKO must never be active online (ban risk), regardless of any setting.
-            await EnsureInstantKillDisabled(token).ConfigureAwait(false);
 
             var loggedIdle = false;
             while (!token.IsCancellationRequested)
@@ -196,7 +187,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     var nextRaid = manager.GetNextRaid();
                     if (nextRaid != null)
                     {
-                        Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}");
+                        Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}.");
                         try
                         {
                             await ExecuteOnlineRaid(nextRaid.RequestedSpecies, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid, token).ConfigureAwait(false);
@@ -226,8 +217,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                         ? "starting boss"
                         : settings.KeepHostingBoss ? "hosted boss" : "random boss";
                     Log(useCode
-                        ? $"Starting coded lobby with {bossType}: {idleBoss}"
-                        : $"Starting open lobby (no code) with {bossType}: {idleBoss}");
+                        ? $"Starting coded lobby with {bossType}: {idleBoss}."
+                        : $"Starting open lobby (no code) with {bossType}: {idleBoss}.");
                     await ExecuteOnlineRaid(idleBoss, useCode, isRandomRaid: true, canReopenOpen, null, token).ConfigureAwait(false);
                 }
             }
@@ -276,20 +267,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         isConfiguredStartingBoss = false;
         return RandomBosses[Random.Shared.Next(RandomBosses.Length)];
-    }
-
-    private async Task EnsureInstantKillDisabled(CancellationToken token)
-    {
-        var state = await SwitchConnection.ReadBytesMainAsync(demageOutputOffset, 4, token).ConfigureAwait(false);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(state) != AlteredDamage)
-            return;
-
-        Log("1HKO is active, disabling it before going online.");
-        await SwitchConnection.WriteBytesMainAsync(BitConverter.GetBytes(StandardDamage), demageOutputOffset, token).ConfigureAwait(false);
-
-        var verify = await SwitchConnection.ReadBytesMainAsync(demageOutputOffset, 4, token).ConfigureAwait(false);
-        if (BinaryPrimitives.ReadUInt32LittleEndian(verify) == AlteredDamage)
-            throw new InvalidOperationException("Could not disable 1HKO. Stopping to avoid a ban.");
     }
 
     private async Task<ulong> ResolveCaughtFlagAddressAsync(LairSpecies species, ulong key, CancellationToken token)
@@ -370,7 +347,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         Log("Game restarted. Going back to hosting raids.");
     }
 
-    // Reads the first rental slot once. Returns null when it doesn't hold a valid Pokemon.
+    // Reads the first rental slot once. Returns null when it doesn't hold a valid Pokémon.
     private async Task<PK8?> ReadRentalOnce(CancellationToken token)
     {
         var data = await Connection.ReadBytesAsync(RentalMon1, BoxFormatSlotSize, token).ConfigureAwait(false);
@@ -378,7 +355,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         return pk.Species != 0 && pk.ChecksumValid ? pk : null;
     }
 
-    // True when the game is clearly past the lobby: in a battle, on the rental/reward screens, or at a catch prompt.
+    // True when the game is clearly past the lobby: in a battle, on the reward screen, or at a catch prompt.
     private async Task<bool> IsRaidRunning(CancellationToken token)
     {
         if (await IsInBattle(token).ConfigureAwait(false))
@@ -414,14 +391,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     {
         await NotifyRequester(request, $"Your raid for **{requestedSpecies}** is starting! I'm getting the lobby ready, your code will follow in a moment.").ConfigureAwait(false);
 
-        await EnsureInstantKillDisabled(token).ConfigureAwait(false);
         await ConnectToInternet(token).ConfigureAwait(false);
         await InjectRaidItems(token).ConfigureAwait(false);
 
         if (Hub.Config.DynamaxAdventure.ResetLegendaryCaughtFlag)
             await ResetLegendaryCaughtFlags(requestedSpecies, token).ConfigureAwait(false);
 
-        Log("Returning to overworld...");
         await ReturnToOverworld(token).ConfigureAwait(false);
 
         if (requestedSpecies != LairSpecies.None)
@@ -438,7 +413,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 }
                 else
                 {
-                    Log($"Warning: Could not resolve Max Lair Slot 1 boss address; skipping boss override for {requestedSpecies}.");
+                    Log($"Could not resolve Max Lair Slot 1 boss address; skipping boss override for {requestedSpecies}.");
                 }
             }
             catch (Exception ex)
@@ -503,23 +478,14 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         var lobbyScreenshot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
 
-        try
-        {
-            var bossName = requestedSpecies.ToString();
-            await GetOrCreateRaidManager().LogRaidToDiscordAsync(bossName, raidCode, lobbyScreenshot, hostName).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log($"Discord error: {ex.Message}");
-        }
+        await GetOrCreateRaidManager().LogRaidToDiscordAsync(requestedSpecies.ToString(), raidCode, lobbyScreenshot, hostName).ConfigureAwait(false);
 
         if (!isRandomRaid)
         {
             await NotifyRequester(request, $"Your raid is ready! Boss: **{requestedSpecies}**. Raid code: `{raidCode}`. Join within about 3 minutes or the lobby will close.").ConfigureAwait(false);
         }
 
-        // Wait for user to join the lobby (170 seconds). Every second we also check whether a raid has started without us
-        // (for example when we ended up in another player's lobby), so we notice right away instead of getting out of sync.
+        // Wait up to 170s in the lobby while tracking joins/leaves/ready states, updating the Discord embed, and handling guest mode or host early-leave/early-start.
         Log(isRandomRaid
             ? (useCode ? $"Waiting in coded lobby ({raidCode})..." : "Waiting in open lobby for players...")
             : $"Waiting for {request?.UserName ?? "player"} to join lobby ({raidCode})...");
@@ -558,14 +524,15 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             var lobbyState = await ReadLairLobbyState(token).ConfigureAwait(false);
             var lobbyDisplayChanged = false;
 
-            // Log player joins, leaves, and ready-up changes.
+            // Track player joins, leaves, and ready-up changes for logging and live lobby embed updates.
             foreach (var (sid, name) in lobbyState.RemotePlayers)
             {
                 if (!knownGuests.ContainsKey(sid))
                 {
                     knownGuests[sid] = name;
                     lobbyDisplayChanged = true;
-                    Log($"Player joined lobby: {name} ({lobbyState.PlayerCount}/4)");
+                    if (lobbyState.IsHost || sid != lobbyState.HostStationId)
+                        Log($"Player joined lobby: {name} ({lobbyState.PlayerCount}/4).");
                 }
             }
 
@@ -577,7 +544,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     knownGuests.Remove(sid);
                     readyGuests.Remove(sid);
                     lobbyDisplayChanged = true;
-                    Log($"Player left lobby: {leftName} ({lobbyState.PlayerCount}/4)");
+                    Log($"Player left lobby: {leftName} ({lobbyState.PlayerCount}/4).");
                 }
             }
 
@@ -726,11 +693,16 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                             await Click(A, 2_500, token).ConfigureAwait(false);
                             if (lobbyState.PlayerCount < 4)
                             {
-                                // Fewer than 4 trainers prompts a Yes/No dialog with Yes already highlighted.
-                                var rentalAfterA = await ReadRentalOnce(token).ConfigureAwait(false);
-                                var startedAfterA = rentalAfterA != null && (baselineRental == null || rentalAfterA.EncryptionConstant != baselineRental.EncryptionConstant);
-                                if (!startedAfterA && !await IsRaidRunning(token).ConfigureAwait(false))
-                                    await Click(A, 1_500, token).ConfigureAwait(false);
+                                // Fewer than 4 trainers shows a notice and a Yes/No dialog (Yes highlighted).
+                                for (var confirm = 0; confirm < 2 && !token.IsCancellationRequested; confirm++)
+                                {
+                                    var rentalAfterA = await ReadRentalOnce(token).ConfigureAwait(false);
+                                    var startedAfterA = rentalAfterA != null && (baselineRental == null || rentalAfterA.EncryptionConstant != baselineRental.EncryptionConstant);
+                                    if (startedAfterA || await IsRaidRunning(token).ConfigureAwait(false))
+                                        break;
+
+                                    await Click(A, 2_000, token).ConfigureAwait(false);
+                                }
                             }
                         }
                     }
@@ -749,11 +721,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         // and the lobby is exited (or reopened without a code in RemakeOpen mode for idle raids).
 
         var rental = raidStarted ? null : await ReadUntilPresent(RentalMon1, 15_000, 0_500, BoxFormatSlotSize, token).ConfigureAwait(false);
-        if (raidStarted || rental != null || await IsRaidRunning(token).ConfigureAwait(false))
-        {
-            Log("Raid starting.");
-        }
-        else
+        if (!raidStarted && rental == null && !await IsRaidRunning(token).ConfigureAwait(false))
         {
             // With nobody inside, the game waits at zero seconds for a button and one A press sends us back to the overworld.
             // If players joined, the game moves on by itself and an A press is harmless, so a running raid is never interrupted.
@@ -764,8 +732,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
                 return;
             }
-
-            Log("Raid starting.");
         }
 
         await PlayOnlineRaid(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
@@ -821,8 +787,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var bossDefeated = false;
         ushort lastMiscScreen = 0;
 
-        Log("Online raid battle sequence started.");
-        await EnsureInstantKillDisabled(token).ConfigureAwait(false);
+        Log("Adventure started.");
 
         // Failsafe: this timer starts when the raid starts. If the raid is still going after the limit, restart the game so we can't stay stuck.
         var raidStopwatch = Stopwatch.StartNew();
@@ -872,7 +837,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (inBattle && miscScreen == LairSummaryScreen)
             {
                 // A player left, so the forced move timer is gone and the game can stay on the summary.
-                // Press B until the main battle menu (Fight / Pokemon / Bag / Run) is showing, then open Fight.
+                // Press B until the main battle menu (Fight / Pokémon / Bag / Run) is showing, then open Fight.
                 Log("In the Pokémon summary, backing out to the battle menu.");
                 var backedOut = false;
                 for (var b = 0; b < 15 && !token.IsCancellationRequested; b++)
@@ -944,7 +909,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
             {
                 lost = true;
-                Log("Lost at first raid. Preparing for next request.");
                 continue;
             }
 
@@ -962,7 +926,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 }
                 var pk = await ReadUntilPresent(RaidPokemonOffset, 2_000, 0_200, BoxFormatSlotSize, token).ConfigureAwait(false);
                 var battleName = pk != null ? $"{(Species)pk.Species}" : "Unknown";
-                Log($"Battle {raidCount}: {battleName}");
+                Log($"Battle {raidCount}: {battleName}.");
 
                 await Task.Delay(8_500, token).ConfigureAwait(false);
                 var battleShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
@@ -989,9 +953,9 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 Log($"Stuck in battle (screen 0x{miscScreen:X4}), trying to change move.");
                 for (int j = 0; j < 50; j++)
                     await Click(B, 0_100, token).ConfigureAwait(false);
-                // B backs out of the move selection: A reopens the move menu, Down changes the move, A picks it
+                // B backs out of the move selection: A reopens the move menu, Down changes the move, A picks it.
                 await Click(A, 1_000, token).ConfigureAwait(false);
-                // Only press Down when the move menu is open. On the battle menu it would move to the Pokemon entry and open the summary.
+                // Only press Down when the move menu is open. On the battle menu it would move to the Pokémon entry and open the summary.
                 if (await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
                 {
                     await Click(DDOWN, 0_500, token).ConfigureAwait(false);
@@ -1012,7 +976,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         if (lost && raidCount > 1 && adventureAttemptRecorded)
         {
             var totalLosses = Hub.Config.DynamaxAdventure.AddLoss();
-            Log($"Online adventure lost (total losses: {totalLosses}).");
+            Log($"Adventure lost (total losses: {totalLosses}).");
         }
 
         if (!lost)
@@ -1043,7 +1007,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (bossDefeated)
             {
                 var totalWins = Hub.Config.DynamaxAdventure.AddWin();
-                Log($"Online adventure {totalWins} won.");
+                Log($"Adventure won! (Total wins: {totalWins})");
             }
             else if (adventureAttemptRecorded)
             {
@@ -1062,7 +1026,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
                 if (shinyReward != null)
                 {
-                    Log($"Shiny reward taken: {(Species)shinyReward.Species}");
+                    Log($"Shiny reward taken: {(Species)shinyReward.Species}.");
                     var shinyShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
                     var stats = ShowdownParsing.GetShowdownText(shinyReward);
                     var title = $"Shiny {(Species)shinyReward.Species} found!";
@@ -1080,7 +1044,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             }
         }
 
-        Log("Raid complete. Returning to wait state...");
+        Log("Adventure finished. Returning to wait state...");
     }
 
     private async Task ReturnToOverworldAfterRewardAsync(CancellationToken token)
@@ -1096,10 +1060,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         try
         {
             if (await IsGameConnectedToYComm(token).ConfigureAwait(false))
-            {
-                Log("Already connected to the internet.");
                 return;
-            }
 
             Log("Connecting to the internet...");
             for (int attempts = 0; attempts < 10 && !await IsOnOverworld(Hub.Config, token).ConfigureAwait(false); attempts++)
@@ -1250,7 +1211,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         var best = BestMoveIndex(weight);
 
-        // Only press anything while the move menu is really open. On the battle menu a Down press moves to the Pokemon entry, which leads into the summary.
+        // Only press anything while the move menu is really open. On the battle menu a Down press moves to the Pokémon entry, which leads into the summary.
         if (!await IsLairMiscScreen(LairMovesMenuScreen, token).ConfigureAwait(false))
         {
             Log("The move menu is not open, not pressing anything.");
@@ -1360,7 +1321,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task SelectLairBall(LairBall ball, CancellationToken token)
     {
-        Log($"Selecting {ball} Ball...");
         await Click(A, 0_500, token).ConfigureAwait(false);
 
         var valid = false;
@@ -1522,6 +1482,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (await IsOnOverworld(Hub.Config, token).ConfigureAwait(false))
                 return;
 
+            Log("Returning to overworld...");
             for (int i = 0; i < 5; i++)
                 await Click(B, 0_500, token).ConfigureAwait(false);
 

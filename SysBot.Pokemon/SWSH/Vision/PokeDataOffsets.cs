@@ -1,7 +1,7 @@
 ﻿namespace SysBot.Pokemon;
 
 /// <summary>
-/// Sword &amp; Shield RAM offsets
+/// Sword &amp; Shield RAM offsets.
 /// </summary>
 public static class PokeDataOffsets
 {
@@ -55,7 +55,6 @@ public static class PokeDataOffsets
     public static readonly long[] LairLobbyChikaNetPointer = [0x26365B8, 0x68, 0x78, 0x60, 0x10C0, 0x0];
 
     // Main-relative offsets.
-    public const uint demageOutputOffset = 0x007E37F0;
     public const uint LairRouteMap = 0x2977BA8;
     public const uint LairRewards = 0x2977BC0;
     public const uint LairWait = 0x2566790;
@@ -65,11 +64,11 @@ public static class PokeDataOffsets
     // Pointer chain from main (LairRewards) to each of the 4 reward Pokémon slots on the final selection screen.
     public static long[] GetLairResultPointer(int slot) => [LairRewards, 0x1B0, 0x68, 0x58 + (0x08 * slot), 0x58, 0x0];
 
-    // 0 when not in a battle or raid, 0x40 or 0x41 otherwise.
+    // 0x40 (Shield) or 0x41 (Sword) while actively in a battle or raid (0 or transient transition values otherwise).
     public const uint InBattleRaidOffsetSW = 0x3F128624;
     public const uint InBattleRaidOffsetSH = 0x3F128626;
 
-    // Pokémon Encounter Offsets
+    // Pokémon encounter offsets.
     public const uint RaidPokemonOffset = 0x886A95B8;
 
     public const int BoxFormatSlotSize = 0x158;
@@ -78,7 +77,7 @@ public static class PokeDataOffsets
     #region ScreenDetection
     // CurrentScreenOffset can be unreliable for Overworld; this one is 1 on Overworld and 0 otherwise.
     // Varies based on console language which is configured in Hub.
-    // Default setting works for English, Dutch, Portuguese, and Russian
+    // Default setting works for English, Dutch, Portuguese, and Russian.
     public const uint OverworldOffset = 0x2F770638;
     public const uint OverworldOffsetFrench = 0x2F770828;
     public const uint OverworldOffsetGerman = 0x2F770908;
