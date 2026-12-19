@@ -17,7 +17,7 @@ public sealed class MaxLairRaidManager
 
     // Discord logger callbacks with screenshot support
     private Func<string, string, byte[]?, string?, Task>? _discordLogAction;
-    private Func<int, IReadOnlyList<string>, Task>? _lobbyUpdateLogAction;
+    private Func<int, IReadOnlyList<string>, byte[]?, Task>? _lobbyUpdateLogAction;
     private Func<string, byte[]?, string?, Task>? _adventureStartLogAction;
     private Func<int, string, byte[]?, Task>? _battleLogAction;
     private Func<string, string, byte[]?, byte[], string, Task>? _shinyLogAction;
@@ -44,7 +44,7 @@ public sealed class MaxLairRaidManager
     public void SetUserNotifier(Func<ulong, string, Task> action) => _userNotifyAction = action;
 
     public void SetDiscordLogger(Func<string, string, byte[]?, string?, Task> logAction) => _discordLogAction = logAction;
-    public void SetLobbyUpdateLogger(Func<int, IReadOnlyList<string>, Task> action) => _lobbyUpdateLogAction = action;
+    public void SetLobbyUpdateLogger(Func<int, IReadOnlyList<string>, byte[]?, Task> action) => _lobbyUpdateLogAction = action;
 
     /// <summary>
     /// Sends a DM to the user. Returns false when there is no notifier or the message could not be delivered.
@@ -123,14 +123,14 @@ public sealed class MaxLairRaidManager
         }
     }
 
-    public async Task UpdateRaidLobbyOnDiscordAsync(int playerCount, IReadOnlyList<string> playerNames)
+    public async Task UpdateRaidLobbyOnDiscordAsync(int playerCount, IReadOnlyList<string> playerNames, byte[]? screenshot = null)
     {
         if (_lobbyUpdateLogAction == null)
             return;
 
         try
         {
-            await _lobbyUpdateLogAction(playerCount, playerNames).ConfigureAwait(false);
+            await _lobbyUpdateLogAction(playerCount, playerNames, screenshot).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

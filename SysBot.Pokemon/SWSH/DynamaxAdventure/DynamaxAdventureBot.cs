@@ -19,20 +19,57 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private static readonly byte[] ZeroByte = [0];
     private static readonly uint[] PartnerPartyOffsets = [LairPartyP2Offset, LairPartyP3Offset, LairPartyP4Offset];
 
-    // Order of the caught flags in memory (one byte per boss, 0x38 apart).
-    private static readonly LairSpecies[] LairFlagOrder =
-    [
-        LairSpecies.Zapdos, LairSpecies.Moltres, LairSpecies.Articuno, LairSpecies.Mewtwo, LairSpecies.Suicune,
-        LairSpecies.Entei, LairSpecies.Raikou, LairSpecies.Lugia, LairSpecies.HoOh, LairSpecies.Latias,
-        LairSpecies.Latios, LairSpecies.Groudon, LairSpecies.Kyogre, LairSpecies.Rayquaza, LairSpecies.Uxie,
-        LairSpecies.Azelf, LairSpecies.Mesprit, LairSpecies.Dialga, LairSpecies.Palkia, LairSpecies.Giratina,
-        LairSpecies.Heatran, LairSpecies.Cresselia, LairSpecies.Tornadus, LairSpecies.Thundurus, LairSpecies.Landorus,
-        LairSpecies.Reshiram, LairSpecies.Zekrom, LairSpecies.Kyurem, LairSpecies.Xerneas, LairSpecies.Yveltal,
-        LairSpecies.Zygarde, LairSpecies.TapuKoko, LairSpecies.TapuLele, LairSpecies.TapuBulu, LairSpecies.TapuFini,
-        LairSpecies.Solgaleo, LairSpecies.Lunala, LairSpecies.Necrozma, LairSpecies.Nihilego, LairSpecies.Buzzwole,
-        LairSpecies.Pheromosa, LairSpecies.Xurkitree, LairSpecies.Kartana, LairSpecies.Celesteela, LairSpecies.Guzzlord,
-        LairSpecies.Blacephalon, LairSpecies.Stakataka,
-    ];
+    // 64-bit FNV-1a EventFlag keys for each Max Lair boss's caught flag (from SW/SH 1.3.2).
+    private static readonly IReadOnlyDictionary<LairSpecies, ulong> LairCaughtFlagKeys = new Dictionary<LairSpecies, ulong>
+    {
+        [LairSpecies.Zapdos] = 0xDCA344BDF75E5635UL,
+        [LairSpecies.Moltres] = 0xDCA341BDF75E511CUL,
+        [LairSpecies.Articuno] = 0xDCA342BDF75E52CFUL,
+        [LairSpecies.Mewtwo] = 0xDCA33FBDF75E4DB6UL,
+        [LairSpecies.Suicune] = 0xDCA340BDF75E4F69UL,
+        [LairSpecies.Entei] = 0xDCA33DBDF75E4A50UL,
+        [LairSpecies.Raikou] = 0xDCA33EBDF75E4C03UL,
+        [LairSpecies.Lugia] = 0xDCA34BBDF75E621AUL,
+        [LairSpecies.HoOh] = 0xDCA34CBDF75E63CDUL,
+        [LairSpecies.Latias] = 0xDCA649BDF760948BUL,
+        [LairSpecies.Latios] = 0xDCA648BDF76092D8UL,
+        [LairSpecies.Groudon] = 0xDCA64BBDF76097F1UL,
+        [LairSpecies.Kyogre] = 0xDCA64ABDF760963EUL,
+        [LairSpecies.Rayquaza] = 0xDCA64DBDF7609B57UL,
+        [LairSpecies.Uxie] = 0xDCA64CBDF76099A4UL,
+        [LairSpecies.Azelf] = 0xDCA64FBDF7609EBDUL,
+        [LairSpecies.Mesprit] = 0xDCA64EBDF7609D0AUL,
+        [LairSpecies.Dialga] = 0xDCA641BDF76086F3UL,
+        [LairSpecies.Palkia] = 0xDCA640BDF7608540UL,
+        [LairSpecies.Giratina] = 0xDC9C37BDF7582170UL,
+        [LairSpecies.Heatran] = 0xDC9C38BDF7582323UL,
+        [LairSpecies.Cresselia] = 0xDC9C39BDF75824D6UL,
+        [LairSpecies.Tornadus] = 0xDC9C3ABDF7582689UL,
+        [LairSpecies.Thundurus] = 0xDC9C3BBDF758283CUL,
+        [LairSpecies.Landorus] = 0xDC9C3CBDF75829EFUL,
+        [LairSpecies.Reshiram] = 0xDC9C3DBDF7582BA2UL,
+        [LairSpecies.Zekrom] = 0xDC9C3EBDF7582D55UL,
+        [LairSpecies.Kyurem] = 0xDC9C3FBDF7582F08UL,
+        [LairSpecies.Xerneas] = 0xDC9C40BDF75830BBUL,
+        [LairSpecies.Yveltal] = 0xDC9FBDBDF75B3AF9UL,
+        [LairSpecies.Zygarde] = 0xDC9FBCBDF75B3946UL,
+        [LairSpecies.TapuKoko] = 0xDC9FBBBDF75B3793UL,
+        [LairSpecies.TapuLele] = 0xDC9FBABDF75B35E0UL,
+        [LairSpecies.TapuBulu] = 0xDC9FC1BDF75B41C5UL,
+        [LairSpecies.TapuFini] = 0xDC9FC0BDF75B4012UL,
+        [LairSpecies.Solgaleo] = 0xDC9FBFBDF75B3E5FUL,
+        [LairSpecies.Lunala] = 0xDC9FBEBDF75B3CACUL,
+        [LairSpecies.Necrozma] = 0xDC9FC5BDF75B4891UL,
+        [LairSpecies.Nihilego] = 0xDC9FC4BDF75B46DEUL,
+        [LairSpecies.Buzzwole] = 0xDCB0BBBDF769AAC6UL,
+        [LairSpecies.Pheromosa] = 0xDCB0BCBDF769AC79UL,
+        [LairSpecies.Xurkitree] = 0xDCB0B9BDF769A760UL,
+        [LairSpecies.Kartana] = 0xDCB0BABDF769A913UL,
+        [LairSpecies.Celesteela] = 0xDCB0BFBDF769B192UL,
+        [LairSpecies.Guzzlord] = 0xDCB0C0BDF769B345UL,
+        [LairSpecies.Blacephalon] = 0xDCB0BEBDF769AFDFUL,
+        [LairSpecies.Stakataka] = 0xDCB0C3BDF769B85EUL,
+    };
 
     private static MaxLairRaidManager? _raidManager;
 
@@ -42,7 +79,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private int completedAdventures;
     private string hostName = string.Empty;
     private string raidCode = string.Empty;
-    private uint? speciesSelectorOffset;
+    private ulong speciesSelectorAddress;
+    private readonly Dictionary<LairSpecies, ulong> caughtFlagAddresses = [];
 
     // Cursor position in the move menu, remaining Dynamax turns, the move that could not be used
     // last turn and the lead's encryption constant, all tracked per battle.
@@ -86,16 +124,28 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private Task ResetStick(CancellationToken token) => SetStick(LEFT, 0, 0, 0_500, token);
 
-    private async Task<uint?> DetectSpeciesSelectorOffsetAsync(CancellationToken token)
+    private async Task<ulong> ResolveLairBossSlotAddressAsync(CancellationToken token)
     {
-        var try1 = await Connection.ReadBytesAsync(LairSpeciesSelector, 2, token).ConfigureAwait(false);
-        var val1 = BinaryPrimitives.ReadInt16LittleEndian(try1);
-        if (Enum.IsDefined((LairSpecies)(ushort)val1))
-            return LairSpeciesSelector;
+        if (speciesSelectorAddress >= 0x100000)
+        {
+            var keyBytes = await SwitchConnection.ReadBytesAbsoluteAsync(speciesSelectorAddress - 0x08, 8, token).ConfigureAwait(false);
+            if (keyBytes.Length >= 8 && BitConverter.ToUInt64(keyBytes, 0) == LairNotedBossSlot1Key)
+                return speciesSelectorAddress;
 
-        var try2 = await Connection.ReadBytesAsync(LairSpeciesSelector2, 2, token).ConfigureAwait(false);
-        var val2 = BinaryPrimitives.ReadInt16LittleEndian(try2);
-        return Enum.IsDefined((LairSpecies)(ushort)val2) ? LairSpeciesSelector2 : null;
+            speciesSelectorAddress = 0;
+        }
+
+        var addr = await FindEventWorkAddressAsync(LairNotedBossSlot1Key, token).ConfigureAwait(false);
+        if (addr >= 0x100000)
+        {
+            var raw = await SwitchConnection.ReadBytesAbsoluteAsync(addr, 4, token).ConfigureAwait(false);
+            var current = raw.Length >= 4 ? BinaryPrimitives.ReadUInt32LittleEndian(raw) : 0;
+            Log($"Resolved Max Lair Slot 1 boss address at 0x{addr:X} (current: {(LairSpecies)current}).");
+            speciesSelectorAddress = addr;
+            return addr;
+        }
+
+        return 0;
     }
 
     private async Task OnlineLairLoop(CancellationToken token)
@@ -110,7 +160,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         try
         {
-            speciesSelectorOffset = await DetectSpeciesSelectorOffsetAsync(token).ConfigureAwait(false);
+            await ResolveLairBossSlotAddressAsync(token).ConfigureAwait(false);
 
             // 1HKO must never be active online (ban risk), regardless of any setting.
             await EnsureInstantKillDisabled(token).ConfigureAwait(false);
@@ -243,24 +293,64 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             throw new InvalidOperationException("Could not disable 1HKO. Stopping to avoid a ban.");
     }
 
+    private async Task<ulong> ResolveCaughtFlagAddressAsync(LairSpecies species, ulong key, CancellationToken token)
+    {
+        if (caughtFlagAddresses.TryGetValue(species, out var cached) && cached >= 0x100000)
+        {
+            var keyBytes = await SwitchConnection.ReadBytesAbsoluteAsync(cached - 0x08, 8, token).ConfigureAwait(false);
+            if (keyBytes.Length >= 8 && BitConverter.ToUInt64(keyBytes, 0) == key)
+                return cached;
+
+            caughtFlagAddresses.Remove(species);
+        }
+
+        var addr = await FindEventFlagAddressAsync(key, token).ConfigureAwait(false);
+        if (addr >= 0x100000)
+        {
+            caughtFlagAddresses[species] = addr;
+            return addr;
+        }
+
+        return 0;
+    }
+
     // Clears the caught flag of the boss being hunted. With no specific boss (None), every set flag is cleared.
     private async Task ResetLegendaryCaughtFlags(LairSpecies boss, CancellationToken token)
     {
         try
         {
             var reset = 0;
-            for (uint i = 0; i < LairFlagOrder.Length; i++)
+            if (boss != LairSpecies.None)
             {
-                if (boss != LairSpecies.None && LairFlagOrder[i] != boss)
-                    continue;
+                if (LairCaughtFlagKeys.TryGetValue(boss, out var singleKey))
+                {
+                    var addr = await ResolveCaughtFlagAddressAsync(boss, singleKey, token).ConfigureAwait(false);
+                    if (addr != 0)
+                    {
+                        var flag = await SwitchConnection.ReadBytesAbsoluteAsync(addr, 1, token).ConfigureAwait(false);
+                        if (flag.Length > 0 && flag[0] != 0)
+                        {
+                            await SwitchConnection.WriteBytesAbsoluteAsync(ZeroByte, addr, token).ConfigureAwait(false);
+                            reset++;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                foreach (var (species, key) in LairCaughtFlagKeys)
+                {
+                    var addr = await ResolveCaughtFlagAddressAsync(species, key, token).ConfigureAwait(false);
+                    if (addr == 0)
+                        continue;
 
-                var offset = ResetLegendFlagOffset + (i * 0x38);
-                var flag = await Connection.ReadBytesAsync(offset, 1, token).ConfigureAwait(false);
-                if (flag[0] == 0)
-                    continue;
+                    var flag = await SwitchConnection.ReadBytesAbsoluteAsync(addr, 1, token).ConfigureAwait(false);
+                    if (flag.Length == 0 || flag[0] == 0)
+                        continue;
 
-                await Connection.WriteBytesAsync(ZeroByte, offset, token).ConfigureAwait(false);
-                reset++;
+                    await SwitchConnection.WriteBytesAbsoluteAsync(ZeroByte, addr, token).ConfigureAwait(false);
+                    reset++;
+                }
             }
 
             if (reset > 0)
@@ -276,6 +366,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     {
         await CloseGame(Hub.Config, token).ConfigureAwait(false);
         await StartGame(Hub.Config, token).ConfigureAwait(false);
+        speciesSelectorAddress = 0;
+        caughtFlagAddresses.Clear();
         Log("Game restarted. Going back to hosting raids.");
     }
 
@@ -337,12 +429,18 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             try
             {
-                speciesSelectorOffset ??= await DetectSpeciesSelectorOffsetAsync(token).ConfigureAwait(false);
-                var pathOffset = speciesSelectorOffset ?? LairSpeciesSelector2;
-                var wantedPath = BitConverter.GetBytes((ushort)requestedSpecies);
-                await Connection.WriteBytesAsync(wantedPath, pathOffset, token).ConfigureAwait(false);
-                Log($"Set raid boss to {requestedSpecies}.");
-                await Task.Delay(1_000, token).ConfigureAwait(false);
+                var slotAddr = await ResolveLairBossSlotAddressAsync(token).ConfigureAwait(false);
+                if (slotAddr != 0)
+                {
+                    var wantedPath = BitConverter.GetBytes((uint)requestedSpecies);
+                    await SwitchConnection.WriteBytesAbsoluteAsync(wantedPath, slotAddr, token).ConfigureAwait(false);
+                    Log($"Set raid boss to {requestedSpecies}.");
+                    await Task.Delay(1_000, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    Log($"Warning: Could not resolve Max Lair Slot 1 boss address; skipping boss override for {requestedSpecies}.");
+                }
             }
             catch (Exception ex)
             {
@@ -393,7 +491,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             foreach (var digit in raidCode)
                 await TypeDigit(digit - '0', token).ConfigureAwait(false);
 
-            await Task.Delay(500, token).ConfigureAwait(false);
+            await Task.Delay(800, token).ConfigureAwait(false);
             await Click(PLUS, 1_000, token).ConfigureAwait(false);
             await Task.Delay(1_000, token).ConfigureAwait(false);
 
@@ -435,7 +533,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var consecutiveEmptyChecks = 0;
         var consecutiveAllReadyChecks = 0;
         DateTimeOffset? lastEarlyStartAttempt = null;
-        for (int w = 0; w < 170; w++)
+        while (lobbyStopwatch.Elapsed.TotalSeconds < 170 && !token.IsCancellationRequested)
         {
             var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
             var newRental = rentalNow != null && (baselineRental == null || rentalNow.EncryptionConstant != baselineRental.EncryptionConstant);
@@ -498,8 +596,9 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (lobbyDisplayChanged)
             {
                 var joinedDisplay = knownGuests.Values.ToList();
-                var displayCount = Math.Max(lobbyState.PlayerCount, joinedDisplay.Count + 1);
-                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(displayCount, joinedDisplay).ConfigureAwait(false);
+                var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
+                var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(joinedCount, joinedDisplay, updatedShot).ConfigureAwait(false);
             }
 
             if (lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds)
@@ -534,7 +633,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                             Log($"All joined players are ready ({playerNames}). Starting raid early...");
                             lastEarlyStartAttempt = DateTimeOffset.UtcNow;
 
-                            await Click(A, 1_500, token).ConfigureAwait(false);
+                            await Click(A, 2_500, token).ConfigureAwait(false);
                             if (lobbyState.PlayerCount < 4)
                             {
                                 // Fewer than 4 trainers prompts a Yes/No dialog with Yes already highlighted.
@@ -650,9 +749,9 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 var screenshotDelay = Math.Max(0, 6_000 + Hub.Config.Timings.ExtraTimeAdventureScreenshot);
                 await Task.Delay(screenshotDelay, token).ConfigureAwait(false);
                 var adventureShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
-                var bossName = requestedSpecies != LairSpecies.None
-                    ? requestedSpecies.ToString()
-                    : (await ReadLairBoss(token).ConfigureAwait(false) is { Species: not 0 } boss ? ((Species)boss.Species).ToString() : "Random");
+                var bossName = await ReadLairBoss(token).ConfigureAwait(false) is { Species: not 0 } boss
+                    ? ((Species)boss.Species).ToString()
+                    : (requestedSpecies != LairSpecies.None ? requestedSpecies.ToString() : "Random");
                 await GetOrCreateRaidManager().LogAdventureStartToDiscordAsync(bossName, adventureShot, hostName).ConfigureAwait(false);
                 battleStopwatch.Restart();
                 continue;
@@ -778,7 +877,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 battleStopwatch.Restart();
             }
             else if (nowInBattle && inBattle
-                && miscScreen is not (LairDmaxAnimScreen or LairCatchAnimScreen or LairBattleIntroScreen or LairDmaxEndAnimScreen)
+                && miscScreen is not (LairDmaxAnimScreen or LairCatchAnimScreen or LairBattleIntroScreen or LairDmaxEndAnimScreen or LairWaitingForOthersScreen)
                 && battleStopwatch.ElapsedMilliseconds > 25_000)
             {
                 Log($"Stuck in battle (screen 0x{miscScreen:X4}), trying to change move.");
@@ -1271,7 +1370,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         };
 
         await Connection.SendAsync(SwitchCommand.TypeKey(key, UseCRLF), token).ConfigureAwait(false);
-        await Task.Delay(100, token).ConfigureAwait(false);
+        await Task.Delay(250, token).ConfigureAwait(false);
     }
 
     private async Task<byte[]?> CaptureScreenshotAsync(CancellationToken token)

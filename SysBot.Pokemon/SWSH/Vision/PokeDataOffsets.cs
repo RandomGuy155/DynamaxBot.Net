@@ -11,12 +11,16 @@ public static class PokeDataOffsets
 
     public const uint TrainerDataOffset = 0x45068F18;
     public const uint TextSpeedOffset = 0x450690A0;
+    // Bitmasks within the 32-bit ConfigSave options bitfield at TextSpeedOffset.
+    public const uint OptionSendToBoxesAutoMask = 1u << 21; // 0 = Manual, 1 = Automatic
+    public const uint OptionGiveNicknamesOffMask = 1u << 26;  // 0 = Give, 1 = Don't give
     public const uint ItemTreasureAddress = 0x45068970;
     public const uint IsConnectedOffset = 0x30C7CCA8;
-    public const uint LairSpeciesSelector = 0x50B129A0;
-    public const uint LairSpeciesSelector2 = 0x50B12278;
-    // Start of the per-boss caught flags. One byte per boss, 0x38 apart, in LairSpecies block order.
-    public const uint ResetLegendFlagOffset = 0x50AD76B8;
+    // Pointer chains from main to the EventFlag and EventWork libc++ std::unordered_map<ulong, T>.
+    public static readonly long[] EventFlagMapPointer = [0x26364F0, 0x1B8, 0x9F0, 0x0];
+    public static readonly long[] EventWorkMapPointer = [0x26364F0, 0x1B8, 0xA10, 0x0];
+    // 64-bit FNV-1a key for KMaxLairSpeciesID1Noted (top saved Max Lair route).
+    public const ulong LairNotedBossSlot1Key = 0x83ED55156F669A35UL;
 
     // Lair screen detection (MiscScreen is a main offset).
     public const uint LairMiscScreenOffset = 0x2955BA0;
@@ -27,6 +31,7 @@ public static class PokeDataOffsets
     public const ushort LairCatchScreen = 0x03C9;
     public const ushort LairSummaryScreen = 0x048F;
     public const ushort LairDmaxScreen = 0x0B8B;
+    public const ushort LairWaitingForOthersScreen = 0x0CBE;
     public const ushort LairDmaxAnimScreen = 0x0D51;
     public const ushort LairDmaxEndAnimScreen = 0x0D89;
     public const ushort LairCatchAnimScreen = 0x0DEE;

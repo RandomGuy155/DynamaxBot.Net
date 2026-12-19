@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Discord;
@@ -23,6 +24,7 @@ public sealed class MaxLairDiscordLogger
     private readonly Lock _lobbyLock = new();
     private ActiveLobbyEmbed? _activeLobby;
     private List<IUserMessage> _activeLobbyMessages = [];
+    private int _lobbyShotRevision;
 
     private sealed record ActiveLobbyEmbed(
         string Title,
@@ -97,9 +99,9 @@ public sealed class MaxLairDiscordLogger
         }
     }
 
-    private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int playerCount, IReadOnlyList<string> joinedPlayers)
+    private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int joinedCount, IReadOnlyList<string> joinedPlayers, string? imageAttachmentName)
     {
-        var clampedCount = Math.Clamp(playerCount, 1, 4);
+        var clampedCount = Math.Clamp(joinedCount, 0, 3);
         var embedBuilder = new EmbedBuilder()
             .WithTitle(info.Title)
             .WithColor(Color.Blue)
@@ -109,19 +111,17 @@ public sealed class MaxLairDiscordLogger
         if (!string.IsNullOrEmpty(info.HostName))
             embedBuilder.AddField("Host", info.HostName, true);
 
-        List<string> roster = [];
-        if (!string.IsNullOrEmpty(info.HostName))
-            roster.Add($"{info.HostName} (Host)");
-        roster.AddRange(joinedPlayers);
-        var playersValue = roster.Count > 0 ? string.Join(", ", roster) : "Waiting for players...";
+        var playersValue = joinedPlayers.Count > 0
+            ? string.Join("\n", joinedPlayers.Select((name, i) => $"Player {i + 1}: {name}"))
+            : "None yet";
 
         embedBuilder
-            .AddField($"Players ({clampedCount}/4)", playersValue, false)
+            .AddField($"Players ({clampedCount}/3)", playersValue, false)
             .AddField("Status", info.IsOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
             .WithTimestamp(info.Timestamp);
 
-        if (info.HasShot)
-            embedBuilder.WithImageUrl("attachment://lobby.jpg");
+        if (!string.IsNullOrEmpty(imageAttachmentName))
+            embedBuilder.WithImageUrl($"attachment://{imageAttachmentName}");
 
         return embedBuilder.Build();
     }
@@ -137,6 +137,7 @@ public sealed class MaxLairDiscordLogger
             {
                 _activeLobby = null;
                 _activeLobbyMessages = [];
+                _lobbyShotRevision = 0;
             }
 
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
@@ -157,7 +158,7 @@ public sealed class MaxLairDiscordLogger
                 hasShot,
                 DateTimeOffset.UtcNow);
 
-            var embed = BuildLobbyEmbed(lobbyInfo, 1, []);
+            var embed = BuildLobbyEmbed(lobbyInfo, 0, [], hasShot ? "lobby.jpg" : null);
             List<IUserMessage> posted = new(channels.Count);
             foreach (var channel in channels)
             {
@@ -185,29 +186,48 @@ public sealed class MaxLairDiscordLogger
     }
 
     /// <summary>
-    /// Update the active lobby embed(s) in place with the current player count and trainer names.
+    /// Update the active lobby embed(s) in place with the current player count, trainer names, and optional updated screenshot.
     /// </summary>
-    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers)
+    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null)
     {
         try
         {
             ActiveLobbyEmbed? lobbyInfo;
             List<IUserMessage> messages;
+            int shotRevision;
             lock (_lobbyLock)
             {
                 lobbyInfo = _activeLobby;
                 messages = [.. _activeLobbyMessages];
+                shotRevision = screenshot is { Length: > 0 } ? ++_lobbyShotRevision : _lobbyShotRevision;
             }
 
             if (lobbyInfo == null || messages.Count == 0)
                 return;
 
-            var embed = BuildLobbyEmbed(lobbyInfo, playerCount, joinedPlayers);
+            var hasNewShot = screenshot is { Length: > 0 };
+            var fileName = hasNewShot
+                ? $"lobby_{shotRevision}.jpg"
+                : (shotRevision > 0 ? $"lobby_{shotRevision}.jpg" : (lobbyInfo.HasShot ? "lobby.jpg" : null));
+            var embed = BuildLobbyEmbed(lobbyInfo, playerCount, joinedPlayers, fileName);
             foreach (var msg in messages)
             {
                 try
                 {
-                    await msg.ModifyAsync(m => m.Embed = embed).ConfigureAwait(false);
+                    if (hasNewShot)
+                    {
+                        await using var stream = new MemoryStream(screenshot!);
+                        using var attachment = new FileAttachment(stream, fileName!);
+                        await msg.ModifyAsync(m =>
+                        {
+                            m.Embed = embed;
+                            m.Attachments = new[] { attachment };
+                        }).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await msg.ModifyAsync(m => m.Embed = embed).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -232,6 +252,7 @@ public sealed class MaxLairDiscordLogger
             {
                 _activeLobby = null;
                 _activeLobbyMessages = [];
+                _lobbyShotRevision = 0;
             }
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)

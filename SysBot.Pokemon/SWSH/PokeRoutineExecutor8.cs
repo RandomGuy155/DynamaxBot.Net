@@ -57,8 +57,13 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
             throw new Exception("Refer to the SysBot.NET wiki (https://github.com/kwsch/SysBot.NET/wiki/Troubleshooting) for more information.");
         }
 
-        if (await GetTextSpeed(token).ConfigureAwait(false) < TextSpeedOption.Fast)
+        var options = await GetGameOptions(token).ConfigureAwait(false);
+        if ((TextSpeedOption)(options & 3) < TextSpeedOption.Fast)
             throw new Exception("Text speed should be set to FAST. Fix this for correct operation.");
+        if ((options & OptionSendToBoxesAutoMask) == 0)
+            throw new Exception("Send to Boxes should be set to AUTOMATIC. Fix this for correct operation.");
+        if ((options & OptionGiveNicknamesOffMask) == 0)
+            throw new Exception("Give Nicknames should be set to DON'T GIVE. Fix this for correct operation.");
 
         return sav;
     }
@@ -168,10 +173,76 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         _ => false,
     };
 
+    public async Task<uint> GetGameOptions(CancellationToken token)
+    {
+        var data = await Connection.ReadBytesAsync(TextSpeedOffset, 4, token).ConfigureAwait(false);
+        return BitConverter.ToUInt32(data, 0);
+    }
+
     public async Task<TextSpeedOption> GetTextSpeed(CancellationToken token)
     {
         var data = await Connection.ReadBytesAsync(TextSpeedOffset, 1, token).ConfigureAwait(false);
         return (TextSpeedOption)(data[0] & 3);
+    }
+
+    public Task<ulong> FindEventWorkAddressAsync(ulong key, CancellationToken token)
+        => FindEventMapAddressAsync(EventWorkMapPointer, key, token);
+
+    public Task<ulong> FindEventFlagAddressAsync(ulong key, CancellationToken token)
+        => FindEventMapAddressAsync(EventFlagMapPointer, key, token);
+
+    private async Task<ulong> FindEventMapAddressAsync(long[] mapPointer, ulong key, CancellationToken token)
+    {
+        var (valid, mapAddress) = await ValidatePointerAll(mapPointer, token).ConfigureAwait(false);
+        if (!valid || mapAddress < 0x100000)
+            return 0;
+
+        var hdr = await SwitchConnection.ReadBytesAbsoluteAsync(mapAddress, 16, token).ConfigureAwait(false);
+        if (hdr.Length < 16)
+            return 0;
+
+        var buckets = BitConverter.ToUInt64(hdr, 0);
+        var bucketCount = BitConverter.ToUInt64(hdr, 8);
+        if (buckets < 0x100000 || bucketCount == 0)
+            return 0;
+
+        var isPow2 = (bucketCount & (bucketCount - 1)) == 0;
+        var bucketIdx = isPow2 ? (key & (bucketCount - 1)) : (key % bucketCount);
+
+        var prevBytes = await SwitchConnection.ReadBytesAbsoluteAsync(buckets + (bucketIdx * 8), 8, token).ConfigureAwait(false);
+        if (prevBytes.Length < 8)
+            return 0;
+
+        var prevNode = BitConverter.ToUInt64(prevBytes, 0);
+        if (prevNode < 0x100000)
+            return 0;
+
+        // libc++ std::unordered_map buckets store the node preceding the bucket's first element.
+        var nodeBytes = await SwitchConnection.ReadBytesAbsoluteAsync(prevNode, 8, token).ConfigureAwait(false);
+        if (nodeBytes.Length < 8)
+            return 0;
+
+        var node = BitConverter.ToUInt64(nodeBytes, 0);
+        for (var steps = 0; steps < 32 && node >= 0x100000; steps++)
+        {
+            var entry = await SwitchConnection.ReadBytesAbsoluteAsync(node, 24, token).ConfigureAwait(false);
+            if (entry.Length < 24)
+                return 0;
+
+            var next = BitConverter.ToUInt64(entry, 0);
+            var hash = BitConverter.ToUInt64(entry, 8);
+            var nodeKey = BitConverter.ToUInt64(entry, 16);
+            if (nodeKey == key)
+                return node + 0x18;
+
+            var nodeBucket = isPow2 ? (hash & (bucketCount - 1)) : (hash % bucketCount);
+            if (nodeBucket != bucketIdx)
+                return 0;
+
+            node = next;
+        }
+
+        return 0;
     }
 
     public async Task<bool> IsGameConnectedToYComm(CancellationToken token)
