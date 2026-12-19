@@ -102,7 +102,7 @@ public sealed class MaxLairDiscordLogger
         }
     }
 
-    private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int joinedCount, IReadOnlyList<string> joinedPlayers, string? imageAttachmentName)
+    private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int joinedCount, IReadOnlyList<string> joinedPlayers, string? imageAttachmentName, string? hostNameOverride = null)
     {
         var clampedCount = Math.Clamp(joinedCount, 0, 3);
         var embedBuilder = new EmbedBuilder()
@@ -111,8 +111,9 @@ public sealed class MaxLairDiscordLogger
             .AddField("Boss Pokemon", info.BossName, true)
             .AddField("Raid Code", info.IsOpen ? "None (open lobby)" : $"`{info.RaidCode}`", true);
 
-        if (!string.IsNullOrEmpty(info.HostName))
-            embedBuilder.AddField("Host", info.HostName, true);
+        var displayHost = !string.IsNullOrEmpty(hostNameOverride) ? hostNameOverride : info.HostName;
+        if (!string.IsNullOrEmpty(displayHost))
+            embedBuilder.AddField("Host", displayHost, true);
 
         var playersValue = joinedPlayers.Count > 0
             ? string.Join("\n", joinedPlayers.Select((name, i) => $"Player {i + 1}: {name}"))
@@ -195,7 +196,7 @@ public sealed class MaxLairDiscordLogger
     /// <summary>
     /// Update the active lobby embed(s) in place with the current player count, trainer names, and optional updated screenshot.
     /// </summary>
-    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null)
+    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null, string? hostNameOverride = null)
     {
         try
         {
@@ -216,7 +217,7 @@ public sealed class MaxLairDiscordLogger
             var fileName = hasNewShot
                 ? $"lobby_{shotRevision}.jpg"
                 : (shotRevision > 0 ? $"lobby_{shotRevision}.jpg" : (lobbyInfo.HasShot ? "lobby.jpg" : null));
-            var embed = BuildLobbyEmbed(lobbyInfo, playerCount, joinedPlayers, fileName);
+            var embed = BuildLobbyEmbed(lobbyInfo, playerCount, joinedPlayers, fileName, hostNameOverride);
             foreach (var msg in messages)
             {
                 try

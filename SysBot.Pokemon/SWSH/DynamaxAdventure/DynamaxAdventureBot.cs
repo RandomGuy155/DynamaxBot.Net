@@ -531,6 +531,9 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var readyGuests = new HashSet<ulong>();
         var consecutiveEmptyChecks = 0;
         var consecutiveAllReadyChecks = 0;
+        var loggedGuestMode = false;
+        var lastSelfReady = false;
+        var lastEffectiveHost = hostName;
         DateTimeOffset? lastEarlyStartAttempt = null;
         while (lobbyStopwatch.Elapsed.TotalSeconds < 170 && !token.IsCancellationRequested)
         {
@@ -598,17 +601,97 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 }
             }
 
-            if (lobbyDisplayChanged)
+            var isHost = lobbyState.IsHost;
+            var effectiveHost = !isHost && lobbyState.HostStationId != 0 && knownGuests.TryGetValue(lobbyState.HostStationId, out var actualHost)
+                ? actualHost
+                : hostName;
+
+            if (isRandomRaid && !isHost && Hub.Config.DynamaxAdventure.LeaveGuestLobbies)
             {
-                var joinedDisplay = knownGuests
-                    .Select(kvp => readyGuests.Contains(kvp.Key) ? $"✅ {kvp.Value}" : kvp.Value)
-                    .ToList();
-                var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
-                var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
-                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(joinedCount, joinedDisplay, updatedShot).ConfigureAwait(false);
+                var guestTarget = !string.Equals(effectiveHost, hostName, StringComparison.Ordinal) ? $"{effectiveHost}'s" : "another player's";
+                Log($"Joined {guestTarget} lobby as a guest ({lobbyState.PlayerCount}/4). Leaving lobby (LeaveGuestLobbies enabled).");
+                if (await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
+                    return;
+
+                raidStarted = true;
+                break;
             }
 
-            if (lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds)
+            if (!isHost && !loggedGuestMode && !string.Equals(effectiveHost, hostName, StringComparison.Ordinal))
+            {
+                loggedGuestMode = true;
+                Log($"Joined {effectiveHost}'s lobby as a guest ({lobbyState.PlayerCount}/4).");
+            }
+
+            if (!string.Equals(effectiveHost, lastEffectiveHost, StringComparison.Ordinal))
+            {
+                lastEffectiveHost = effectiveHost;
+                lobbyDisplayChanged = true;
+            }
+
+            if (!isHost && lobbyState.ChikaNetValid && lobbyState.SelfReady != lastSelfReady)
+            {
+                lastSelfReady = lobbyState.SelfReady;
+                lobbyDisplayChanged = true;
+            }
+
+            if (lobbyDisplayChanged)
+            {
+                var orderedStations = new List<ulong>(lobbyState.StationIds);
+                foreach (var sid in knownGuests.Keys)
+                {
+                    if (!orderedStations.Contains(sid))
+                        orderedStations.Add(sid);
+                }
+
+                var isGuestDisplay = !isHost && !string.Equals(effectiveHost, hostName, StringComparison.Ordinal);
+                var excludedStation = isGuestDisplay ? lobbyState.HostStationId : lobbyState.LocalStationId;
+                var joinedDisplay = new List<string>();
+                var addedSelf = false;
+                foreach (var sid in orderedStations)
+                {
+                    if (sid != 0 && sid == excludedStation)
+                        continue;
+
+                    if (isGuestDisplay && lobbyState.LocalStationId != 0 && sid == lobbyState.LocalStationId)
+                    {
+                        joinedDisplay.Add(lobbyState.SelfReady ? $"✅ {hostName}" : hostName);
+                        addedSelf = true;
+                    }
+                    else if (knownGuests.TryGetValue(sid, out var guestName))
+                    {
+                        joinedDisplay.Add(readyGuests.Contains(sid) ? $"✅ {guestName}" : guestName);
+                    }
+                }
+
+                if (isGuestDisplay && !addedSelf)
+                    joinedDisplay.Add(lobbyState.SelfReady ? $"✅ {hostName}" : hostName);
+
+                var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
+                var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
+                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(joinedCount, joinedDisplay, updatedShot, effectiveHost).ConfigureAwait(false);
+            }
+
+            if (!isHost)
+            {
+                consecutiveEmptyChecks = 0;
+                if (lobbyState.ChikaNetValid && !lobbyState.SelfReady)
+                {
+                    consecutiveAllReadyChecks++;
+                    var canAttempt = lastEarlyStartAttempt == null || (DateTimeOffset.UtcNow - lastEarlyStartAttempt.Value).TotalSeconds >= 5;
+                    if (consecutiveAllReadyChecks >= 2 && canAttempt)
+                    {
+                        Log("In another player's lobby. Readying up...");
+                        lastEarlyStartAttempt = DateTimeOffset.UtcNow;
+                        await Click(A, 1_500, token).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    consecutiveAllReadyChecks = 0;
+                }
+            }
+            else if (lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds)
             {
                 if (isRandomRaid && lobbyState.PlayerCount <= 1)
                 {

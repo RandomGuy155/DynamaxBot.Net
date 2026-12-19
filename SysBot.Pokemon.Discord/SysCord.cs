@@ -327,7 +327,7 @@ public sealed class SysCord<T> where T : PKM, new()
 
             var logger = new MaxLairDiscordLogger(_client, config);
             manager.SetDiscordLogger((boss, code, shot, host) => logger.LogRaidStartAsync(boss, code, shot, host));
-            manager.SetLobbyUpdateLogger((count, players, shot) => logger.UpdateRaidLobbyAsync(count, players, shot));
+            manager.SetLobbyUpdateLogger((count, players, shot, host) => logger.UpdateRaidLobbyAsync(count, players, shot, host));
             manager.SetAdventureStartLogger((boss, shot, host) => logger.LogAdventureStartAsync(boss, shot, host));
             manager.SetBattleLogger((num, species, shot) => logger.LogBattleStartAsync(num, species, shot));
             manager.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));

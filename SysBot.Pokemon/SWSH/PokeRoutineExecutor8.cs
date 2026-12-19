@@ -264,18 +264,27 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
     {
         var stationIds = new List<ulong>();
         var playerCount = 0;
+        ulong localStationId = 0;
+        ulong hostStationId = 0;
 
         var smBytes = await SwitchConnection.ReadBytesMainAsync(LairLobbyStationManager, 8, token).ConfigureAwait(false);
         var smPtr = smBytes.Length >= 8 ? BitConverter.ToUInt64(smBytes, 0) : 0;
         if (smPtr >= 0x100000)
         {
+            var idBytes = await SwitchConnection.ReadBytesAbsoluteAsync(smPtr + 0xF0, 16, token).ConfigureAwait(false);
+            if (idBytes.Length >= 16)
+            {
+                localStationId = BitConverter.ToUInt64(idBytes, 0);
+                hostStationId = BitConverter.ToUInt64(idBytes, 8);
+            }
+
             var hdr = await SwitchConnection.ReadBytesAbsoluteAsync(smPtr + 0x198, 24, token).ConfigureAwait(false);
             if (hdr.Length >= 24)
             {
                 var cur = BitConverter.ToUInt64(hdr, 8);
                 playerCount = (int)BitConverter.ToUInt64(hdr, 16);
                 if (playerCount <= 1)
-                    return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false);
+                    return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false, localStationId, hostStationId);
 
                 var sentinel = smPtr + 0x198;
                 for (int steps = 0; cur >= 0x100000 && cur != sentinel && steps < 8; steps++)
@@ -290,7 +299,7 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         }
 
         if (playerCount <= 1)
-            return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false);
+            return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false, localStationId, hostStationId);
 
         var activeStations = new HashSet<ulong>(stationIds);
         var remotePlayers = new Dictionary<ulong, string>();
@@ -350,7 +359,7 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
             }
         }
 
-        return new LairLobbyState(playerCount, stationIds, remotePlayers, readyByStation, selfReady, chikaNet != 0);
+        return new LairLobbyState(playerCount, stationIds, remotePlayers, readyByStation, selfReady, chikaNet != 0, localStationId, hostStationId);
     }
 
     private async Task<(ulong ChikaNet, bool SelfReady)> ResolveChikaNetAsync(CancellationToken token)
@@ -421,8 +430,12 @@ public readonly record struct LairLobbyState(
     IReadOnlyDictionary<ulong, string> RemotePlayers,
     IReadOnlyDictionary<ulong, bool> ReadyByStation,
     bool SelfReady,
-    bool ChikaNetValid)
+    bool ChikaNetValid,
+    ulong LocalStationId = 0,
+    ulong HostStationId = 0)
 {
+    public bool IsHost => LocalStationId == 0 || HostStationId == 0 || LocalStationId == HostStationId;
+
     public bool AllGuestsReady
     {
         get

@@ -17,6 +17,9 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Online"), Description("Wait this many seconds in a lobby before acting: on idle lobbies with no other players, leave early; on any lobby where all joined players are ready, start the raid early. Set to 0 to disable (wait the full ~3 minutes).")]
     public int LobbyWaitSeconds { get; set; } = 90;
 
+    [Category("Online"), Description("When enabled, automatically leave idle lobbies where matchmaking placed the bot as a guest instead of the host and move on to the next boss.")]
+    public bool LeaveGuestLobbies { get; set; } = false;
+
     [Category("Online"), Description("Link code behavior for random raids: RaidAlwaysOpen, RaidAlwaysCoded, or RemakeOpen (coded first, reopen with no code if empty).")]
     public LairLobbyMode LobbyMode { get; set; } = LairLobbyMode.RaidAlwaysOpen;
 
