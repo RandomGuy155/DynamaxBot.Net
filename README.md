@@ -12,7 +12,7 @@ Check the [Wiki](https://github.com/RandomGuy155/DynamaxBot.Net.wiki) for a deta
 
 [Manu098vm](https://github.com/Manu098vm) for [Sys-EncounterBot.NET](https://github.com/Manu098vm/Sys-EncounterBot.NET), the original base of this project.
 
-[ThatOneCrab](https://github.com/ThatOneCrab) for [SWSH-RaidBot](https://github.com/ThatOneCrab/SWSH-RaidBot), Online Dynamax Adventure support.
+[zyro670](https://github.com/zyro670) and [ThatOneCrab](https://github.com/ThatOneCrab) for [SWSH-RaidBot](https://github.com/ThatOneCrab/SWSH-RaidBot) & [NotForkBot](https://github.com/zyro670/NotForkBot.NET) which this project also uses as a base for some of its code.
 
 [olliz0r](https://github.com/olliz0r) and [berichan](https://github.com/berichan) for [sys-botbase](https://github.com/olliz0r/sys-botbase)
 
