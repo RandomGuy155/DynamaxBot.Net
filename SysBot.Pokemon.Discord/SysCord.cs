@@ -211,7 +211,8 @@ public sealed class SysCord<T> where T : PKM, new()
             var delta = time - LogUtil.LastLogged;
             var gap = TimeSpan.FromSeconds(interval) - delta;
 
-            var isHosting = DynamaxAdventureBot.GetOrCreateRaidManager().IsOnline;
+            Hub.Queues.RefreshToggleState();
+            var isHosting = Hub.Queues.IsOnline;
             if (gap <= TimeSpan.Zero)
             {
                 var idle = isHosting ? UserStatus.Idle : UserStatus.DoNotDisturb;
@@ -317,8 +318,8 @@ public sealed class SysCord<T> where T : PKM, new()
         try
         {
             var config = Hub.Config.DynamaxAdventure;
-            var manager = DynamaxAdventureBot.GetOrCreateRaidManager();
-            manager.SetUserNotifier(async (userId, message) =>
+            var queues = Hub.Queues;
+            queues.SetUserNotifier(async (userId, message) =>
             {
                 var user = await _client.GetUserAsync(userId).ConfigureAwait(false)
                     ?? throw new InvalidOperationException($"User {userId} not found.");
@@ -326,11 +327,11 @@ public sealed class SysCord<T> where T : PKM, new()
             });
 
             var logger = new MaxLairDiscordLogger(_client, config);
-            manager.SetDiscordLogger((boss, code, shot, host) => logger.LogRaidStartAsync(boss, code, shot, host));
-            manager.SetLobbyUpdateLogger((count, players, shot, host) => logger.UpdateRaidLobbyAsync(count, players, shot, host));
-            manager.SetAdventureStartLogger((boss, shot, host) => logger.LogAdventureStartAsync(boss, shot, host));
-            manager.SetBattleLogger((num, species, shot) => logger.LogBattleStartAsync(num, species, shot));
-            manager.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));
+            queues.SetDiscordLogger((botKey, boss, code, shot, host, req) => logger.LogRaidStartAsync(botKey, boss, code, shot, host, req));
+            queues.SetLobbyUpdateLogger((botKey, count, players, shot, host) => logger.UpdateRaidLobbyAsync(botKey, count, players, shot, host));
+            queues.SetAdventureStartLogger((botKey, boss, shot, host, req) => logger.LogAdventureStartAsync(botKey, boss, shot, host, req));
+            queues.SetBattleLogger((num, species, shot) => logger.LogBattleStartAsync(num, species, shot));
+            queues.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));
         }
         catch (Exception ex)
         {

@@ -21,9 +21,14 @@ public sealed class MaxLairDiscordLogger
     private readonly DiscordSocketClient _client;
     private readonly DynamaxAdventureConfig _config;
     private readonly Lock _lobbyLock = new();
-    private ActiveLobbyEmbed? _activeLobby;
-    private List<IUserMessage> _activeLobbyMessages = [];
-    private int _lobbyShotRevision;
+    private readonly Dictionary<string, ActiveLobbyState> _activeLobbies = new(StringComparer.Ordinal);
+
+    private sealed class ActiveLobbyState(ActiveLobbyEmbed info, List<IUserMessage> messages)
+    {
+        public ActiveLobbyEmbed Info { get; } = info;
+        public List<IUserMessage> Messages { get; } = messages;
+        public int ShotRevision { get; set; }
+    }
 
     private sealed record ActiveLobbyEmbed(
         string Title,
@@ -133,24 +138,19 @@ public sealed class MaxLairDiscordLogger
     /// <summary>
     /// Log raid start with lobby information and screenshot.
     /// </summary>
-    public async Task LogRaidStartAsync(string bossName, string raidCode, byte[]? lobbyScreenshot = null, string? hostName = null)
+    public async Task LogRaidStartAsync(string botKey, string bossName, string raidCode, byte[]? lobbyScreenshot = null, string? hostName = null, string? requesterName = null)
     {
         try
         {
             lock (_lobbyLock)
-            {
-                _activeLobby = null;
-                _activeLobbyMessages = [];
-                _lobbyShotRevision = 0;
-            }
+                _activeLobbies.Remove(botKey);
 
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
 
             var isOpen = string.IsNullOrEmpty(raidCode);
-            var requester = DynamaxAdventureBot.GetOrCreateRaidManager().CurrentRaid?.UserName;
-            var requestTitle = string.IsNullOrWhiteSpace(requester) ? "Raid Starting!" : $"{requester}'s raid";
+            var requestTitle = string.IsNullOrWhiteSpace(requesterName) ? "Raid Starting!" : $"{requesterName}'s raid";
             var hasShot = lobbyScreenshot is { Length: > 0 };
 
             var lobbyInfo = new ActiveLobbyEmbed(
@@ -181,10 +181,7 @@ public sealed class MaxLairDiscordLogger
             }
 
             lock (_lobbyLock)
-            {
-                _activeLobby = lobbyInfo;
-                _activeLobbyMessages = posted;
-            }
+                _activeLobbies[botKey] = new ActiveLobbyState(lobbyInfo, posted);
         }
         catch (Exception ex)
         {
@@ -195,7 +192,7 @@ public sealed class MaxLairDiscordLogger
     /// <summary>
     /// Update the active lobby embed(s) in place with the current player count, trainer names, optional host override, and optional updated screenshot.
     /// </summary>
-    public async Task UpdateRaidLobbyAsync(int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null, string? hostNameOverride = null)
+    public async Task UpdateRaidLobbyAsync(string botKey, int playerCount, IReadOnlyList<string> joinedPlayers, byte[]? screenshot = null, string? hostNameOverride = null)
     {
         try
         {
@@ -204,12 +201,15 @@ public sealed class MaxLairDiscordLogger
             int shotRevision;
             lock (_lobbyLock)
             {
-                lobbyInfo = _activeLobby;
-                messages = [.. _activeLobbyMessages];
-                shotRevision = screenshot is { Length: > 0 } ? ++_lobbyShotRevision : _lobbyShotRevision;
+                if (!_activeLobbies.TryGetValue(botKey, out var state))
+                    return;
+
+                lobbyInfo = state.Info;
+                messages = [.. state.Messages];
+                shotRevision = screenshot is { Length: > 0 } ? ++state.ShotRevision : state.ShotRevision;
             }
 
-            if (lobbyInfo == null || messages.Count == 0)
+            if (messages.Count == 0)
                 return;
 
             var hasNewShot = screenshot is { Length: > 0 };
@@ -251,22 +251,17 @@ public sealed class MaxLairDiscordLogger
     /// <summary>
     /// Log adventure start once players have joined and the lobby closes.
     /// </summary>
-    public async Task LogAdventureStartAsync(string bossName, byte[]? screenshot = null, string? hostName = null)
+    public async Task LogAdventureStartAsync(string botKey, string bossName, byte[]? screenshot = null, string? hostName = null, string? requesterName = null)
     {
         try
         {
             lock (_lobbyLock)
-            {
-                _activeLobby = null;
-                _activeLobbyMessages = [];
-                _lobbyShotRevision = 0;
-            }
+                _activeLobbies.Remove(botKey);
             var channels = await GetChannelsAsync(_config.RaidInfoChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;
 
-            var requester = DynamaxAdventureBot.GetOrCreateRaidManager().CurrentRaid?.UserName;
-            var title = string.IsNullOrWhiteSpace(requester) ? "Dynamax Adventure Started!" : $"{requester}'s Adventure Started!";
+            var title = string.IsNullOrWhiteSpace(requesterName) ? "Dynamax Adventure Started!" : $"{requesterName}'s Adventure Started!";
             var hasShot = screenshot is { Length: > 0 };
 
             var embedBuilder = new EmbedBuilder()

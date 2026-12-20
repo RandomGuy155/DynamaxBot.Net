@@ -21,36 +21,20 @@ public class LairQueueModule<T> : SlashModuleBase where T : PKM, new()
             return;
         }
 
-        var raidManager = DynamaxAdventureBot.GetOrCreateRaidManager();
-        var queued = raidManager.QueueCount;
-        var position = raidManager.GetQueuePosition(Context.User.Id);
-        var current = raidManager.CurrentRaid;
-
-        string yourStatus;
-        if (position > 0)
-        {
-            var request = raidManager.GetQueuedRequest(Context.User.Id);
-            var boss = request == null || request.RequestedSpecies == LairSpecies.None ? "Any" : request.RequestedSpecies.ToString();
-            yourStatus = $"#{position} of {queued} ({boss})";
-        }
-        else if (current != null && current.UserId == Context.User.Id)
-        {
-            yourStatus = $"Your raid for {current.RequestedSpecies} is running now";
-        }
-        else
-        {
-            yourStatus = "You have no request in the queue";
-        }
+        var queues = me.Hub.Queues;
+        var check = queues.CheckPosition(Context.User.Id);
+        var yourStatus = queues.GetPositionString(Context.User.Id);
 
         var embedBuilder = new EmbedBuilder()
             .WithTitle("Max Lair Raid Queue")
-            .WithColor(Color.Blue)
+            .WithColor(queues.CanQueue ? Color.Blue : Color.Orange)
+            .AddField("Queue Status", queues.CanQueue ? "Open" : "Closed", true)
+            .AddField("Requests Waiting", check.QueueCount, true)
             .AddField("Your Position", yourStatus)
-            .AddField("Requests Waiting", queued, true)
-            .AddField("Bot Activity", raidManager.GetPhaseDescription(), true);
+            .AddField("Bot Activity", queues.GetActiveActivitySummary(), true);
 
-        if (position > 0)
-            embedBuilder.AddField("Estimated Wait", raidManager.GetEstimatedWait(position), true);
+        if (check.InQueue)
+            embedBuilder.AddField("Estimated Wait", queues.GetEstimatedWait(check.Position), true);
 
         var embed = embedBuilder
             .WithTimestamp(DateTimeOffset.UtcNow)

@@ -16,7 +16,7 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
     [SlashCommand("request", "Request a Max Lair raid path with a specific Pokémon.")]
     public async Task RequestRaidAsync(
         [Summary("species", "Boss Pokémon name, or 'Any' for a random boss."), Autocomplete(typeof(LairBossAutocompleteHandler))] string species,
-        [Summary("code", "Optional 8-digit link code (leave blank for a random code).")] string? code = null)
+        [Summary("code", "Optional link code (0-99999999; leave blank for a random code).")] string? code = null)
     {
         try
         {
@@ -36,17 +36,23 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 return;
             }
 
-            string? requestedCode = null;
-            if (!string.IsNullOrWhiteSpace(code))
+            var queues = me.Hub.Queues;
+            var isCustomCode = !string.IsNullOrWhiteSpace(code);
+            string raidCode;
+            if (isCustomCode)
             {
-                if (!TryParseRaidCode(code, out requestedCode))
+                if (!TryParseRaidCode(code!, out var parsed) || parsed is null)
                 {
-                    await RespondAsync($"Invalid raid code: **{code}**. Please enter an 8-digit number (e.g. `12345678`), or leave it blank for a random code.", ephemeral: true).ConfigureAwait(false);
+                    await RespondAsync("The raid code must be between 0 and 99999999.", ephemeral: true).ConfigureAwait(false);
                     return;
                 }
+                raidCode = parsed;
+            }
+            else
+            {
+                raidCode = queues.GetRandomRaidCodeString();
             }
 
-            var raidManager = DynamaxAdventureBot.GetOrCreateRaidManager();
             var lairBot = me.Bots.FirstOrDefault(b => b.Bot is DynamaxAdventureBot);
             if (lairBot == null)
             {
@@ -54,19 +60,12 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 return;
             }
 
-            if (raidManager.GetQueuedRequest(Context.User.Id) is { } existing && !SysCordSettings.Manager.IsTeamOrOwner(Context.User.Id))
-            {
-                var pos = raidManager.GetQueuePosition(Context.User.Id);
-                await RespondAsync($"You already have a queued request for **{existing.RequestedSpecies}** at position #{pos}. Use `/lair cancel` first if you want to change it.", ephemeral: true).ConfigureAwait(false);
-                return;
-            }
-
-            if (!raidManager.IsOnline && !lairBot.IsRunning)
+            if (!queues.IsOnline && !lairBot.IsRunning)
                 lairBot.Start();
 
-            if (!raidManager.HasDiscordLogger && Context.Client is DiscordSocketClient discordClient)
+            if (!queues.HasDiscordLogger && Context.Client is DiscordSocketClient discordClient)
             {
-                raidManager.SetUserNotifier(async (userId, message) =>
+                queues.SetUserNotifier(async (userId, message) =>
                 {
                     var user = await discordClient.GetUserAsync(userId).ConfigureAwait(false)
                         ?? throw new InvalidOperationException($"User {userId} not found.");
@@ -74,11 +73,11 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 });
 
                 var logger = new MaxLairDiscordLogger(discordClient, config);
-                raidManager.SetDiscordLogger((boss, code, shot, host) => logger.LogRaidStartAsync(boss, code, shot, host));
-                raidManager.SetLobbyUpdateLogger((count, players, shot, host) => logger.UpdateRaidLobbyAsync(count, players, shot, host));
-                raidManager.SetAdventureStartLogger((boss, shot, host) => logger.LogAdventureStartAsync(boss, shot, host));
-                raidManager.SetBattleLogger((num, sp, shot) => logger.LogBattleStartAsync(num, sp, shot));
-                raidManager.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));
+                queues.SetDiscordLogger((botKey, boss, c, shot, host, req) => logger.LogRaidStartAsync(botKey, boss, c, shot, host, req));
+                queues.SetLobbyUpdateLogger((botKey, count, players, shot, host) => logger.UpdateRaidLobbyAsync(botKey, count, players, shot, host));
+                queues.SetAdventureStartLogger((botKey, boss, shot, host, req) => logger.LogAdventureStartAsync(botKey, boss, shot, host, req));
+                queues.SetBattleLogger((num, sp, shot) => logger.LogBattleStartAsync(num, sp, shot));
+                queues.SetShinyLogger((title, stats, shot, data, name) => logger.LogShinyRewardAsync(title, stats, shot, data, name));
             }
 
             var raid = new MaxLairRaidRequest(
@@ -87,42 +86,65 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
                 Context.Interaction.Id,
                 requestedSpecies,
                 $"Requested by {Context.User.Mention}",
-                requestedCode
+                raidCode
             );
 
-            raidManager.EnqueueRaid(raid);
+            var isSudo = SysCordSettings.Manager.IsTeamOrOwner(Context.User.Id);
+            var bypass = isSudo && me.Hub.Config.Queues.BypassQueueLimitsForSudo;
+            var addResult = queues.TryEnqueue(raid, bypass, out var position);
+            if (addResult != QueueResultAdd.Success)
+            {
+                var errMsg = addResult switch
+                {
+                    QueueResultAdd.QueueClosed => "Sorry, I am not currently accepting queue requests!",
+                    QueueResultAdd.QueueFull => "Sorry, the queue is currently full! Please try again later.",
+                    QueueResultAdd.AlreadyInQueue => queues.GetActiveRaidForUser(Context.User.Id) is { } active
+                        ? $"Sorry, you are already in the queue! Your raid for **{(active.Request.RequestedSpecies == LairSpecies.None ? "Any" : active.Request.RequestedSpecies.ToString())}** is currently being processed."
+                        : (queues.CheckPosition(Context.User.Id) is { InQueue: true } existing
+                            ? $"Sorry, you are already in the queue. Position: {existing.Position}/{existing.QueueCount}, Boss: {(existing.Detail == null || existing.Detail.RequestedSpecies == LairSpecies.None ? "Any" : existing.Detail.RequestedSpecies.ToString())}."
+                            : "Sorry, you are already in the queue."),
+                    QueueResultAdd.UserOnCooldown => $"Sorry, you are on cooldown! Please wait {FormatRemaining(queues.GetCooldownRemaining(Context.User.Id))} before joining the queue again.",
+                    _ => "Unable to add you to the queue.",
+                };
+                await RespondAsync(errMsg, ephemeral: true).ConfigureAwait(false);
+                return;
+            }
 
-            var position = raidManager.QueueCount;
-            var estimate = raidManager.GetEstimatedWait(position);
+            var estimate = queues.GetEstimatedWait(position);
             var speciesName = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
             var imageUrl = GetPokemonImageUrl(requestedSpecies);
+            var joinMessage = $"Added to the Max Lair queue. Current Position: {position}. Boss: {speciesName}. Estimated: {estimate}.";
 
             var embed = new EmbedBuilder()
-                .WithTitle("Raid Request Confirmed")
+                .WithTitle("Added to the Max Lair Queue")
                 .WithColor(Color.Green)
                 .WithThumbnailUrl(imageUrl)
-                .AddField("Species", speciesName, false)
+                .AddField("Boss", speciesName, false)
                 .AddField("Requested By", Context.User.Mention, false)
-                .AddField("Queue Position", $"{position}", true)
+                .AddField("Position", $"{position}", true)
                 .AddField("Estimated Wait", estimate, true)
-                .AddField("Raid Code", requestedCode is not null ? "Custom" : "Random", true)
+                .AddField("Raid Code", isCustomCode ? "Custom" : "Random", true)
                 .WithTimestamp(DateTimeOffset.UtcNow)
-                .WithFooter("Max Lair Online Raids")
+                .WithFooter("Max Lair Queue")
                 .Build();
 
             await RespondAsync(embed: embed).ConfigureAwait(false);
 
             try
             {
-                var dmMessage = requestedCode is not null
-                    ? $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}) with custom code `{requestedCode}`. I'll DM you when your lobby is ready!"
-                    : $"Your raid request for **{speciesName}** has been queued at position **#{position}** (estimated wait: {estimate}). A random raid code will be generated and DM'd to you when your lobby is ready!";
+                var channelRef = $"<#{Context.Channel.Id}>";
+                var dmMessage = $"""
+                                 {channelRef}
+                                 {joinMessage}
+                                 Raid Code: **{RaidQueueInfo.FormatRaidCode(raidCode)}**
+                                 I'll message you here when your raid is starting.
+                                 """;
                 await Context.User.SendMessageAsync(dmMessage).ConfigureAwait(false);
             }
             catch (Exception)
             {
                 await FollowupAsync(
-                    "I couldn't send you a DM — please enable DMs from server members so I can send your raid code when it's your turn.",
+                    "Unable to send you a direct message! Please enable private messages so I can send you your raid code when it's your turn.",
                     ephemeral: true
                 ).ConfigureAwait(false);
             }
@@ -136,12 +158,23 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
     [SlashCommand("cancel", "Cancel your pending raid request(s) in the queue.")]
     public async Task CancelRequestAsync()
     {
-        var raidManager = DynamaxAdventureBot.GetOrCreateRaidManager();
-        var removed = raidManager.CancelUserRequests(Context.User.Id);
-        var msg = removed > 0
-            ? $"Cancelled {removed} pending raid request(s) from the queue."
-            : "You have no pending raid requests in the queue.";
+        var queues = SysCord<T>.Runner.Hub.Queues;
+        var (result, _) = queues.Remove(Context.User.Id);
+        var msg = result switch
+        {
+            QueueResultRemove.Removed => "Removed you from the queue.",
+            QueueResultRemove.CurrentlyProcessing => "Looks like you're currently being processed! Did not remove from the queue.",
+            _ => "Sorry, you are not currently in the queue.",
+        };
         await RespondAsync(msg, ephemeral: true).ConfigureAwait(false);
+    }
+
+    private static string FormatRemaining(TimeSpan remaining)
+    {
+        var totalSeconds = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+        var minutes = totalSeconds / 60;
+        var seconds = totalSeconds % 60;
+        return minutes > 0 ? $"{minutes}m {seconds}s" : $"{seconds}s";
     }
 
     private static bool TryParseSpecies(string? input, out LairSpecies result)
@@ -161,10 +194,10 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
     {
         result = null;
         var cleaned = input.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
-        if (cleaned.Length != 8 || !cleaned.All(char.IsAsciiDigit))
+        if (!uint.TryParse(cleaned, out var parsed) || parsed > 99_999_999)
             return false;
 
-        result = cleaned;
+        result = parsed.ToString("00000000");
         return true;
     }
 

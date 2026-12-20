@@ -25,6 +25,10 @@ public sealed class PokeBotHubConfig
     [TypeConverter(typeof(ExpandableObjectConverter))]
     public TimingSettings Timings { get; set; } = new();
 
+    [Category(Operation), Description("Settings for managing the raid request queue.")]
+    [TypeConverter(typeof(ExpandableObjectConverter))]
+    public QueueSettings Queues { get; set; } = new();
+
     // Bots
     [Category(Bots)]
     [TypeConverter(typeof(ExpandableObjectConverter))]

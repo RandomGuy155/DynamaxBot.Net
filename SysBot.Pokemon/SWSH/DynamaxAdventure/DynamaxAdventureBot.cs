@@ -71,10 +71,10 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         [LairSpecies.Stakataka] = 0xDCB0C3BDF769B85EUL,
     };
 
-    private static MaxLairRaidManager? _raidManager;
-
     private readonly PokeRaidHub<PK8> Hub = hub;
     private readonly LairMoveData lairMoves = new();
+
+    private string BotKey => string.IsNullOrWhiteSpace(Connection.Label) ? Connection.Name : Connection.Label;
 
     private string hostName = string.Empty;
     private string raidCode = string.Empty;
@@ -91,8 +91,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private LairSpecies currentIdleBoss = LairSpecies.None;
     private LairSpecies lastConfiguredStartingBoss = LairSpecies.None;
     private bool usedConfiguredStartingBoss;
-
-    public static MaxLairRaidManager GetOrCreateRaidManager() => _raidManager ??= new MaxLairRaidManager();
 
     public override async Task MainLoop(CancellationToken token)
     {
@@ -145,9 +143,9 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task OnlineLairLoop(CancellationToken token)
     {
-        var manager = GetOrCreateRaidManager();
-        manager.SetOnlineStatus(true);
-        manager.SetPhase(MaxLairBotPhase.Idle);
+        var queues = Hub.Queues;
+        queues.SetBotOnline(BotKey, true);
+        queues.SetBotPhase(BotKey, MaxLairBotPhase.Idle);
         currentIdleBoss = LairSpecies.None;
         lastConfiguredStartingBoss = LairSpecies.None;
         usedConfiguredStartingBoss = false;
@@ -162,15 +160,14 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 if (Config.NextRoutineType == PokeRoutineType.Idle)
                 {
                     Config.IterateNextRoutine();
-                    manager.SetOnlineStatus(false);
-                    manager.SetPhase(MaxLairBotPhase.Idle);
+                    queues.SetBotOnline(BotKey, false);
                     Log("Bot is idle. Waiting to resume...");
                     while (!token.IsCancellationRequested && Config.NextRoutineType == PokeRoutineType.Idle)
                         await Task.Delay(1_000, token).ConfigureAwait(false);
                     if (token.IsCancellationRequested)
                         break;
                     Config.IterateNextRoutine();
-                    manager.SetOnlineStatus(true);
+                    queues.SetBotOnline(BotKey, true);
                     Log("Bot resumed.");
                     continue;
                 }
@@ -183,21 +180,17 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     continue;
                 }
 
-                if (manager.QueueCount > 0)
+                if (queues.TryDequeue(BotKey, out var nextRaid) && nextRaid != null)
                 {
                     loggedIdle = false;
-                    var nextRaid = manager.GetNextRaid();
-                    if (nextRaid != null)
+                    Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}.");
+                    try
                     {
-                        Log($"Processing raid request from {nextRaid.UserName}: {nextRaid.RequestedSpecies}.");
-                        try
-                        {
-                            await ExecuteOnlineRaid(nextRaid.RequestedSpecies, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid, token).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            manager.ClearCurrentRaid();
-                        }
+                        await ExecuteOnlineRaid(nextRaid.RequestedSpecies, useCode: true, isRandomRaid: false, canReopenOpen: false, nextRaid, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        queues.ClearActiveRaid(BotKey);
                     }
                 }
                 else
@@ -227,9 +220,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
         finally
         {
-            manager.SetPhase(MaxLairBotPhase.Idle);
-            manager.SetOnlineStatus(false);
-            manager.ClearCurrentRaid();
+            queues.SetBotOnline(BotKey, false);
         }
     }
 
@@ -385,7 +376,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         if (request == null || request.UserId == 0)
             return;
 
-        var sent = await GetOrCreateRaidManager().NotifyUserAsync(request.UserId, message).ConfigureAwait(false);
+        var sent = await Hub.Queues.NotifyUserAsync(request.UserId, message).ConfigureAwait(false);
         if (!sent)
             Log($"Could not DM {request.UserName} (DMs closed or Discord not connected).");
     }
@@ -398,13 +389,22 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
         finally
         {
-            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Idle);
+            Hub.Queues.SetBotPhase(BotKey, MaxLairBotPhase.Idle);
         }
     }
 
     private async Task ExecuteOnlineRaidCore(LairSpecies requestedSpecies, bool useCode, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
     {
-        await NotifyRequester(request, $"Your raid for **{requestedSpecies}** is starting! I'm getting the lobby ready, your code will follow in a moment.").ConfigureAwait(false);
+        var bossDisplay = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
+        if (request != null)
+        {
+            if (!TryCleanRaidCode(request.RequestedCode, out var assignedCode))
+            {
+                assignedCode = Hub.Queues.GetRandomRaidCodeString();
+                request.RequestedCode = assignedCode;
+            }
+            await NotifyRequester(request, $"Initializing raid ({bossDisplay}). Please be ready. Your code is **{RaidQueueInfo.FormatRaidCode(assignedCode)}**.").ConfigureAwait(false);
+        }
 
         await ConnectToInternet(token).ConfigureAwait(false);
         await InjectRaidItems(token).ConfigureAwait(false);
@@ -453,12 +453,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             Log("Could not reach the Max Lair lobby menu; returning to overworld.");
             if (!isRandomRaid && request != null)
-                await NotifyRequester(request, $"I couldn't open the lobby for **{requestedSpecies}** cleanly, so your request was skipped.").ConfigureAwait(false);
+                await NotifyRequester(request, $"Oops! Something happened. Raid canceled: Could not open the lobby for **{bossDisplay}**.").ConfigureAwait(false);
             await ReturnToOverworld(token).ConfigureAwait(false);
             return;
         }
 
-        GetOrCreateRaidManager().SetPhase(isRandomRaid ? MaxLairBotPhase.LobbyIdle : MaxLairBotPhase.LobbyRequested);
+        Hub.Queues.SetBotPhase(BotKey, isRandomRaid ? MaxLairBotPhase.LobbyIdle : MaxLairBotPhase.LobbyRequested);
         await Task.Delay(2_000, token).ConfigureAwait(false);
 
         // At this point, we're at the Invite Others menu (Invite Others / Don't Invite Others / Quit).
@@ -494,11 +494,13 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         var lobbyScreenshot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
 
-        await GetOrCreateRaidManager().LogRaidToDiscordAsync(requestedSpecies.ToString(), raidCode, lobbyScreenshot, hostName).ConfigureAwait(false);
+        await Hub.Queues.LogRaidToDiscordAsync(BotKey, requestedSpecies.ToString(), raidCode, lobbyScreenshot, hostName, request?.UserName).ConfigureAwait(false);
 
         if (!isRandomRaid)
         {
-            await NotifyRequester(request, $"Your raid is ready! Boss: **{requestedSpecies}**. Raid code: `{raidCode}`. Join within about 3 minutes or the lobby will close.").ConfigureAwait(false);
+            var trainer = string.IsNullOrEmpty(request?.UserName) ? string.Empty : $", {request.UserName}";
+            var ign = string.IsNullOrEmpty(hostName) ? string.Empty : $" My IGN is **{hostName}**.";
+            await NotifyRequester(request, $"I'm waiting for you{trainer}! Boss: **{bossDisplay}**. Your code is **{RaidQueueInfo.FormatRaidCode(raidCode)}**.{ign}").ConfigureAwait(false);
         }
 
         // Wait up to 170s in the lobby while tracking joins/leaves/ready states, updating the Discord embed, and handling guest mode or host early-leave/early-start.
@@ -528,7 +530,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 break;
             }
 
-            if (isRandomRaid && GetOrCreateRaidManager().QueueCount > 0)
+            if (isRandomRaid && Hub.Queues.QueueCount > 0)
             {
                 Log("Raid request received. Closing random lobby.");
                 if (await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
@@ -653,7 +655,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
                 var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
                 var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
-                await GetOrCreateRaidManager().UpdateRaidLobbyOnDiscordAsync(joinedCount, joinedDisplay, updatedShot, effectiveHost).ConfigureAwait(false);
+                await Hub.Queues.UpdateRaidLobbyOnDiscordAsync(BotKey, joinedCount, joinedDisplay, updatedShot, effectiveHost).ConfigureAwait(false);
             }
 
             if (!isHost)
@@ -821,7 +823,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         Log("Nobody joined the lobby.");
         if (!isRandomRaid && request != null)
         {
-            await NotifyRequester(request, $"Nobody joined your lobby for **{requestedSpecies}**, so it was closed.").ConfigureAwait(false);
+            var bossDisplay = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
+            await NotifyRequester(request, $"Raid canceled: No trainer joined the lobby for **{bossDisplay}** in time.").ConfigureAwait(false);
             return;
         }
 
@@ -836,12 +839,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     {
         try
         {
-            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Starting);
+            Hub.Queues.SetBotPhase(BotKey, MaxLairBotPhase.Starting);
             await PlayOnlineRaidCore(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
         }
         finally
         {
-            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Idle);
+            Hub.Queues.SetBotPhase(BotKey, MaxLairBotPhase.Idle);
         }
     }
 
@@ -886,7 +889,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 var bossName = await ReadLairBoss(token).ConfigureAwait(false) is { Species: not 0 } boss
                     ? ((Species)boss.Species).ToString()
                     : (requestedSpecies != LairSpecies.None ? requestedSpecies.ToString() : "Random");
-                await GetOrCreateRaidManager().LogAdventureStartToDiscordAsync(bossName, adventureShot, hostName).ConfigureAwait(false);
+                await Hub.Queues.LogAdventureStartToDiscordAsync(BotKey, bossName, adventureShot, hostName, request?.UserName).ConfigureAwait(false);
                 battleStopwatch.Restart();
                 continue;
             }
@@ -1002,7 +1005,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
                 await Task.Delay(8_500, token).ConfigureAwait(false);
                 var battleShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
-                await GetOrCreateRaidManager().LogBattleToDiscordAsync(raidCount, battleName, battleShot).ConfigureAwait(false);
+                await Hub.Queues.LogBattleToDiscordAsync(raidCount, battleName, battleShot).ConfigureAwait(false);
 
                 inBattle = true;
                 currentEncounter = pk;
@@ -1022,7 +1025,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     3 => MaxLairBotPhase.Battle3,
                     _ => MaxLairBotPhase.Battle4,
                 };
-                GetOrCreateRaidManager().SetPhase(battlePhase);
+                Hub.Queues.SetBotPhase(BotKey, battlePhase);
                 raidCount++;
                 battleStopwatch.Restart();
             }
@@ -1061,7 +1064,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         if (!lost)
         {
-            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Rewards);
+            Hub.Queues.SetBotPhase(BotKey, MaxLairBotPhase.Rewards);
             var selection = 0;
             PK8? shinyReward = null;
             var shinyIsLegendary = false;
@@ -1113,7 +1116,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     var title = $"Shiny {(Species)shinyReward.Species} found!";
                     var pkData = new byte[shinyReward.SIZE_PARTY];
                     shinyReward.WriteDecryptedDataParty(pkData);
-                    await GetOrCreateRaidManager().LogShinyToDiscordAsync(title, $"```{stats}```", shinyShot, pkData, $"{shinyReward.Species} - {shinyReward.EncryptionConstant:X8}.pk8").ConfigureAwait(false);
+                    await Hub.Queues.LogShinyToDiscordAsync(title, $"```{stats}```", shinyShot, pkData, $"{shinyReward.Species} - {shinyReward.EncryptionConstant:X8}.pk8").ConfigureAwait(false);
                 }
 
                 await ReturnToOverworldAfterRewardAsync(token).ConfigureAwait(false);
@@ -1489,18 +1492,18 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             if (TryCleanRaidCode(request.RequestedCode, out var userCode))
                 return userCode;
 
-            return GenerateRandomRaidCode();
+            return Hub.Queues.GetRandomRaidCodeString();
         }
 
         var raw = Hub.Config.DynamaxAdventure.RaidCode;
         if (string.IsNullOrWhiteSpace(raw))
-            return GenerateRandomRaidCode();
+            return Hub.Queues.GetRandomRaidCodeString();
 
         if (TryCleanRaidCode(raw, out var configuredCode))
             return configuredCode;
 
-        Log($"Configured RaidCode '{raw}' is not 8 digits; generating a random code.");
-        return GenerateRandomRaidCode();
+        Log($"Configured RaidCode '{raw}' is not between 0 and 99999999; generating a random code.");
+        return Hub.Queues.GetRandomRaidCodeString();
     }
 
     private static bool TryCleanRaidCode(string? raw, out string cleaned)
@@ -1510,14 +1513,12 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             return false;
 
         var candidate = raw.Replace(" ", string.Empty).Replace("-", string.Empty).Trim();
-        if (candidate.Length != 8 || !candidate.All(char.IsAsciiDigit))
+        if (!uint.TryParse(candidate, out var parsed) || parsed > 99_999_999)
             return false;
 
-        cleaned = candidate;
+        cleaned = parsed.ToString("00000000");
         return true;
     }
-
-    private static string GenerateRandomRaidCode() => Random.Shared.Next(10_000_000, 100_000_000).ToString();
 
     private async Task TypeDigit(int digit, CancellationToken token)
     {

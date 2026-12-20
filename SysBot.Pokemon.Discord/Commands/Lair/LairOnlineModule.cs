@@ -21,13 +21,15 @@ public class LairOnlineModule<T> : SlashModuleBase where T : PKM, new()
             return;
         }
 
-        var isOnline = DynamaxAdventureBot.GetOrCreateRaidManager().IsOnline;
+        var queues = me.Hub.Queues;
+        var isOnline = queues.IsOnline;
         var embed = new EmbedBuilder()
             .WithTitle("Max Lair Online Status")
             .WithColor(isOnline ? Color.Green : Color.Orange)
             .WithDescription(isOnline ? "Bot is online and hosting Dynamax Adventures." : "Bot is currently not hosting.")
             .AddField("Running", lairBot.IsRunning ? "Yes" : "No", true)
             .AddField("Online", isOnline ? "Yes" : "No", true)
+            .AddField("Queue", queues.CanQueue ? "Open" : "Closed", true)
             .WithTimestamp(DateTimeOffset.UtcNow)
             .Build();
 

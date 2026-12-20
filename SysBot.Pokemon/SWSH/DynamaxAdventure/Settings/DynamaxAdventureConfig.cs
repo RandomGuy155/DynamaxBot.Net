@@ -1,5 +1,7 @@
+using System;
 using System.ComponentModel;
 using System.Threading;
+using PKHeX.Core;
 using SysBot.Base;
 
 namespace SysBot.Pokemon;
@@ -23,8 +25,24 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Online"), Description("Link code behavior for random raids: RaidAlwaysOpen, RaidAlwaysCoded, or RemakeOpen (coded first, reopen with no code if empty).")]
     public LairLobbyMode LobbyMode { get; set; } = LairLobbyMode.RaidAlwaysOpen;
 
-    [Category("Online"), Description("Fixed 8-digit link code to use for coded raids. Leave blank to generate a random 8-digit code.")]
+    [Category("RaidCode"), Description("Fixed link code (0-99999999) to use for coded idle raids. Leave blank to generate a random code between MinRaidCode and MaxRaidCode.")]
     public string RaidCode { get; set; } = string.Empty;
+
+    [Category("RaidCode"), Description("Minimum Link Code.")]
+    public int MinRaidCode { get; set; } = 8180;
+
+    [Category("RaidCode"), Description("Maximum Link Code.")]
+    public int MaxRaidCode { get; set; } = 8199;
+
+    /// <summary>
+    /// Gets a random raid code based on the range settings.
+    /// </summary>
+    public int GetRandomRaidCode()
+    {
+        var min = Math.Clamp(MinRaidCode, 0, 99_999_999);
+        var max = Math.Clamp(MaxRaidCode, min, 99_999_999);
+        return Util.Rand.Next(min, max + 1);
+    }
 
     [Category("Online"), Description("Optional starting Legendary boss to host when no Discord requests are queued. Set to None to pick a random boss.")]
     public LairSpecies StartingBoss { get; set; } = LairSpecies.None;
