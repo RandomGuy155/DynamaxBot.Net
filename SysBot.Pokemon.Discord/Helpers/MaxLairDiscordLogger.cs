@@ -37,7 +37,6 @@ public sealed class MaxLairDiscordLogger
         string? HostName,
         bool IsOpen,
         bool HasShot,
-        DateTimeOffset Timestamp,
         int AttemptedAdventures,
         int WonAdventures,
         int LostAdventures);
@@ -126,8 +125,7 @@ public sealed class MaxLairDiscordLogger
         embedBuilder
             .AddField($"Players ({clampedCount}/3)", playersValue, false)
             .AddField("Status", info.IsOpen ? "Open to everyone - search for the host and join!" : "Waiting for players to join...", false)
-            .WithFooter($"Adventures: {info.AttemptedAdventures} | Wins: {info.WonAdventures} | Losses: {info.LostAdventures}")
-            .WithTimestamp(info.Timestamp);
+            .WithFooter($"Adventures: {info.AttemptedAdventures} | Wins: {info.WonAdventures} | Losses: {info.LostAdventures}");
 
         if (!string.IsNullOrEmpty(imageAttachmentName))
             embedBuilder.WithImageUrl($"attachment://{imageAttachmentName}");
@@ -160,7 +158,6 @@ public sealed class MaxLairDiscordLogger
                 hostName,
                 isOpen,
                 hasShot,
-                DateTimeOffset.UtcNow,
                 _config.AttemptedAdventures,
                 _config.WonAdventures,
                 _config.LostAdventures);
@@ -274,7 +271,7 @@ public sealed class MaxLairDiscordLogger
 
             embedBuilder
                 .AddField("Status", "Adventure is underway!", false)
-                .WithTimestamp(DateTimeOffset.UtcNow);
+                .WithFooter(RaidQueueInfo.GetAdventureCompletionEstimate(MaxLairBotPhase.Starting));
 
             if (hasShot)
                 embedBuilder.WithImageUrl("attachment://adventure_start.jpg");
@@ -310,13 +307,20 @@ public sealed class MaxLairDiscordLogger
             if (channels.Count == 0)
                 return;
 
+            var phase = battleNumber switch
+            {
+                1 => MaxLairBotPhase.Battle1,
+                2 => MaxLairBotPhase.Battle2,
+                3 => MaxLairBotPhase.Battle3,
+                _ => MaxLairBotPhase.Battle4,
+            };
             var hasShot = battleScreenshot is { Length: > 0 };
             var battleBuilder = new EmbedBuilder()
                 .WithTitle($"Battle {battleNumber} of 4")
                 .WithColor(Color.Orange)
                 .AddField("Opponent", pokemonSpecies, true)
                 .AddField("Status", "Battle in progress...", true)
-                .WithTimestamp(DateTimeOffset.UtcNow);
+                .WithFooter(RaidQueueInfo.GetAdventureCompletionEstimate(phase));
 
             if (hasShot)
                 battleBuilder.WithImageUrl($"attachment://battle_{battleNumber}.jpg");
@@ -358,7 +362,6 @@ public sealed class MaxLairDiscordLogger
                 .WithTitle(title)
                 .WithColor(Color.Gold)
                 .WithDescription(stats)
-                .WithTimestamp(DateTimeOffset.UtcNow)
                 .WithFooter($"Max Lair Online Raid • Total shinies found: {totalShinies}");
 
             if (hasShot)

@@ -411,7 +411,7 @@ public sealed class RaidQueueInfo(PokeBotHubConfig config)
             var totalMax = curMax + (ahead * 22);
 
             if (ahead == 0 && phase is MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle or MaxLairBotPhase.Rewards)
-                return "Next up (~1-3 minutes)";
+                return "~1-3 minutes";
             if (phase is MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle)
                 return $"~{totalMin}-{totalMax} minutes";
 
@@ -435,7 +435,7 @@ public sealed class RaidQueueInfo(PokeBotHubConfig config)
         }
 
         if (assigned.Min <= 1 && assigned.Max <= 3 && assigned.Phase is MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle or MaxLairBotPhase.Rewards)
-            return "Next up (~1-3 minutes)";
+            return "~1-3 minutes";
 
         return $"~{assigned.Min}-{assigned.Max} minutes";
     }
@@ -586,6 +586,12 @@ public sealed class RaidQueueInfo(PokeBotHubConfig config)
             settings.CanQueue = true;
             _lastToggleUtc = DateTimeOffset.UtcNow;
         }
+    }
+
+    public static string GetAdventureCompletionEstimate(MaxLairBotPhase phase)
+    {
+        var (min, max) = ComputePhaseEstimate(phase, 0);
+        return $"Est. Completion: ~{min}-{max} minutes";
     }
 
     private static (int Min, int Max) ComputePhaseEstimate(MaxLairBotPhase phase, int elapsedMin)

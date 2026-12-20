@@ -403,7 +403,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 assignedCode = Hub.Queues.GetRandomRaidCodeString();
                 request.RequestedCode = assignedCode;
             }
-            await NotifyRequester(request, $"Initializing raid ({bossDisplay}). Please be ready. Your code is **{RaidQueueInfo.FormatRaidCode(assignedCode)}**.").ConfigureAwait(false);
+            await NotifyRequester(request, $"Initializing Adventure (**{bossDisplay}**). Please be ready. Your code is **{RaidQueueInfo.FormatRaidCode(assignedCode)}**.").ConfigureAwait(false);
         }
 
         await ConnectToInternet(token).ConfigureAwait(false);
@@ -500,7 +500,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             var trainer = string.IsNullOrEmpty(request?.UserName) ? string.Empty : $", {request.UserName}";
             var ign = string.IsNullOrEmpty(hostName) ? string.Empty : $" My IGN is **{hostName}**.";
-            await NotifyRequester(request, $"I'm waiting for you{trainer}! Boss: **{bossDisplay}**. Your code is **{RaidQueueInfo.FormatRaidCode(raidCode)}**.{ign}").ConfigureAwait(false);
+            await NotifyRequester(request, $"I'm waiting for you{trainer}! Your code is **{RaidQueueInfo.FormatRaidCode(raidCode)}**.{ign}").ConfigureAwait(false);
         }
 
         // Wait up to 170s in the lobby while tracking joins/leaves/ready states, updating the Discord embed, and handling guest mode or host early-leave/early-start.

@@ -37,13 +37,12 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             }
 
             var queues = me.Hub.Queues;
-            var isCustomCode = !string.IsNullOrWhiteSpace(code);
             string raidCode;
-            if (isCustomCode)
+            if (!string.IsNullOrWhiteSpace(code))
             {
-                if (!TryParseRaidCode(code!, out var parsed) || parsed is null)
+                if (!TryParseRaidCode(code, out var parsed) || parsed is null)
                 {
-                    await RespondAsync("The raid code must be between 0 and 99999999.", ephemeral: true).ConfigureAwait(false);
+                    await RespondAsync("The adventure code must be between 0 and 99999999.", ephemeral: true).ConfigureAwait(false);
                     return;
                 }
                 raidCode = parsed;
@@ -116,16 +115,12 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             var joinMessage = $"Added to the Max Lair queue. Current Position: {position}. Boss: {speciesName}. Estimated: {estimate}.";
 
             var embed = new EmbedBuilder()
-                .WithTitle("Added to the Max Lair Queue")
-                .WithColor(Color.Green)
+                .WithAuthor($"{Context.User.GlobalName ?? Context.User.Username}'s Dynamax Adventure", Context.User.GetAvatarUrl())
+                .WithColor(GetBossEmbedColor(requestedSpecies))
                 .WithThumbnailUrl(imageUrl)
-                .AddField("Boss", speciesName, false)
-                .AddField("Requested By", Context.User.Mention, false)
-                .AddField("Position", $"{position}", true)
-                .AddField("Estimated Wait", estimate, true)
-                .AddField("Raid Code", isCustomCode ? "Custom" : "Random", true)
-                .WithTimestamp(DateTimeOffset.UtcNow)
-                .WithFooter("Max Lair Queue")
+                .WithTitle($"Max Lair Boss: {speciesName}")
+                .AddField("\u200B", $"{Context.User.Mention} - Added to the Lair queue")
+                .WithFooter($"Current Position: {position}\nEstimated Wait Time: {estimate}")
                 .Build();
 
             await RespondAsync(embed: embed).ConfigureAwait(false);
@@ -134,17 +129,16 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             {
                 var channelRef = $"<#{Context.Channel.Id}>";
                 var dmMessage = $"""
-                                 {channelRef}
                                  {joinMessage}
-                                 Raid Code: **{RaidQueueInfo.FormatRaidCode(raidCode)}**
-                                 I'll message you here when your raid is starting.
+                                 Adventure Code: **{RaidQueueInfo.FormatRaidCode(raidCode)}**
+                                 I'll message you here when your adventure is starting.
                                  """;
                 await Context.User.SendMessageAsync(dmMessage).ConfigureAwait(false);
             }
             catch (Exception)
             {
                 await FollowupAsync(
-                    "Unable to send you a direct message! Please enable private messages so I can send you your raid code when it's your turn.",
+                    "Unable to send you a direct message! Please enable private messages so I can send you your adventure code when it's your turn.",
                     ephemeral: true
                 ).ConfigureAwait(false);
             }
@@ -199,6 +193,15 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
 
         result = parsed.ToString("00000000");
         return true;
+    }
+
+    private static Color GetBossEmbedColor(LairSpecies species)
+    {
+        if (species == LairSpecies.None)
+            return Color.Green;
+
+        var info = PersonalTable.SWSH.GetFormEntry((ushort)species, 0);
+        return ((PersonalColor)info.Color).ToDiscordColor();
     }
 
     private static string GetPokemonImageUrl(LairSpecies species)

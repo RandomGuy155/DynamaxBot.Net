@@ -36,9 +36,7 @@ public class LairQueueModule<T> : SlashModuleBase where T : PKM, new()
         if (check.InQueue)
             embedBuilder.AddField("Estimated Wait", queues.GetEstimatedWait(check.Position), true);
 
-        var embed = embedBuilder
-            .WithTimestamp(DateTimeOffset.UtcNow)
-            .Build();
+        var embed = embedBuilder.Build();
 
         await RespondAsync(embed: embed, ephemeral: true).ConfigureAwait(false);
     }

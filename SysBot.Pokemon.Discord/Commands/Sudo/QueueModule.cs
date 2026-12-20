@@ -70,7 +70,6 @@ public class QueueModule<T> : SudoModuleBase where T : PKM, new()
             .AddField("Cooldown", cooldownText, true)
             .AddField("Sudo Bypass", cfg.BypassQueueLimitsForSudo ? "Yes" : "No", true)
             .AddField("Bots", botLines, false)
-            .WithTimestamp(DateTimeOffset.UtcNow)
             .Build();
 
         await RespondAsync(embed: embed, ephemeral: true).ConfigureAwait(false);

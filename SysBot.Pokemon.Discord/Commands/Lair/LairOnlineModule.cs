@@ -30,7 +30,6 @@ public class LairOnlineModule<T> : SlashModuleBase where T : PKM, new()
             .AddField("Running", lairBot.IsRunning ? "Yes" : "No", true)
             .AddField("Online", isOnline ? "Yes" : "No", true)
             .AddField("Queue", queues.CanQueue ? "Open" : "Closed", true)
-            .WithTimestamp(DateTimeOffset.UtcNow)
             .Build();
 
         await RespondAsync(embed: embed, ephemeral: true).ConfigureAwait(false);

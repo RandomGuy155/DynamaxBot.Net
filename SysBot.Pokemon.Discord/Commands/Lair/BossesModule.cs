@@ -25,7 +25,6 @@ public class BossesModule : SlashModuleBase
                 "`/lair request <boss>` - Request a specific boss\n" +
                 "`/lairqueue` - Check queue status",
                 false)
-            .WithTimestamp(DateTimeOffset.UtcNow)
             .WithFooter("Max Lair Online Raids")
             .Build();
 
