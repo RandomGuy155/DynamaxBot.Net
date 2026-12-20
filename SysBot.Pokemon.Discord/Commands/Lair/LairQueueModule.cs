@@ -42,11 +42,17 @@ public class LairQueueModule<T> : SlashModuleBase where T : PKM, new()
             yourStatus = "You have no request in the queue";
         }
 
-        var embed = new EmbedBuilder()
+        var embedBuilder = new EmbedBuilder()
             .WithTitle("Max Lair Raid Queue")
             .WithColor(Color.Blue)
             .AddField("Your Position", yourStatus)
-            .AddField("Requests Waiting", queued)
+            .AddField("Requests Waiting", queued, true)
+            .AddField("Bot Activity", raidManager.GetPhaseDescription(), true);
+
+        if (position > 0)
+            embedBuilder.AddField("Estimated Wait", raidManager.GetEstimatedWait(position), true);
+
+        var embed = embedBuilder
             .WithTimestamp(DateTimeOffset.UtcNow)
             .Build();
 

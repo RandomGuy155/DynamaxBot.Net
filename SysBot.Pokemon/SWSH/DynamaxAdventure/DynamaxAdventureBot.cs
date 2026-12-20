@@ -147,6 +147,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     {
         var manager = GetOrCreateRaidManager();
         manager.SetOnlineStatus(true);
+        manager.SetPhase(MaxLairBotPhase.Idle);
         currentIdleBoss = LairSpecies.None;
         lastConfiguredStartingBoss = LairSpecies.None;
         usedConfiguredStartingBoss = false;
@@ -162,6 +163,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 {
                     Config.IterateNextRoutine();
                     manager.SetOnlineStatus(false);
+                    manager.SetPhase(MaxLairBotPhase.Idle);
                     Log("Bot is idle. Waiting to resume...");
                     while (!token.IsCancellationRequested && Config.NextRoutineType == PokeRoutineType.Idle)
                         await Task.Delay(1_000, token).ConfigureAwait(false);
@@ -225,6 +227,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         }
         finally
         {
+            manager.SetPhase(MaxLairBotPhase.Idle);
             manager.SetOnlineStatus(false);
             manager.ClearCurrentRaid();
         }
@@ -389,6 +392,18 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task ExecuteOnlineRaid(LairSpecies requestedSpecies, bool useCode, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
     {
+        try
+        {
+            await ExecuteOnlineRaidCore(requestedSpecies, useCode, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Idle);
+        }
+    }
+
+    private async Task ExecuteOnlineRaidCore(LairSpecies requestedSpecies, bool useCode, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
+    {
         await NotifyRequester(request, $"Your raid for **{requestedSpecies}** is starting! I'm getting the lobby ready, your code will follow in a moment.").ConfigureAwait(false);
 
         await ConnectToInternet(token).ConfigureAwait(false);
@@ -443,6 +458,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             return;
         }
 
+        GetOrCreateRaidManager().SetPhase(isRandomRaid ? MaxLairBotPhase.LobbyIdle : MaxLairBotPhase.LobbyRequested);
         await Task.Delay(2_000, token).ConfigureAwait(false);
 
         // At this point, we're at the Invite Others menu (Invite Others / Don't Invite Others / Quit).
@@ -775,6 +791,19 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
     private async Task PlayOnlineRaid(LairSpecies requestedSpecies, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
     {
+        try
+        {
+            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Starting);
+            await PlayOnlineRaidCore(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Idle);
+        }
+    }
+
+    private async Task PlayOnlineRaidCore(LairSpecies requestedSpecies, bool isRandomRaid, bool canReopenOpen, MaxLairRaidRequest? request, CancellationToken token)
+    {
         var raidCount = 1;
         var inBattle = false;
         var lost = false;
@@ -943,6 +972,14 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 lairMoves.TerrainDur = -1;
                 if (raidCount == 1)
                     lairBoss = null;
+                var battlePhase = raidCount switch
+                {
+                    1 => MaxLairBotPhase.Battle1,
+                    2 => MaxLairBotPhase.Battle2,
+                    3 => MaxLairBotPhase.Battle3,
+                    _ => MaxLairBotPhase.Battle4,
+                };
+                GetOrCreateRaidManager().SetPhase(battlePhase);
                 raidCount++;
                 battleStopwatch.Restart();
             }
@@ -981,6 +1018,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
         if (!lost)
         {
+            GetOrCreateRaidManager().SetPhase(MaxLairBotPhase.Rewards);
             var selection = 0;
             PK8? shinyReward = null;
             var shinyIsLegendary = false;

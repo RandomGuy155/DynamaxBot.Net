@@ -6,14 +6,30 @@ using SysBot.Base;
 
 namespace SysBot.Pokemon;
 
+public enum MaxLairBotPhase
+{
+    Idle,
+    LobbyIdle,
+    LobbyRequested,
+    Starting,
+    Battle1,
+    Battle2,
+    Battle3,
+    Battle4,
+    Rewards,
+}
+
 /// <summary>
 /// Manager for Max Lair online raid requests from Discord.
 /// </summary>
 public sealed class MaxLairRaidManager
 {
     private readonly Lock _queueLock = new();
+    private readonly Lock _stateLock = new();
     private readonly Queue<MaxLairRaidRequest> _raidQueue = new();
     private volatile bool _isOnline;
+    private MaxLairBotPhase _phase = MaxLairBotPhase.Idle;
+    private DateTimeOffset _phaseStartedUtc = DateTimeOffset.UtcNow;
 
     // Discord logger callbacks with screenshot support
     private Func<string, string, byte[]?, string?, Task>? _discordLogAction;
@@ -37,6 +53,86 @@ public sealed class MaxLairRaidManager
     public bool IsOnline => _isOnline;
     public MaxLairRaidRequest? CurrentRaid { get; private set; }
     public bool HasDiscordLogger => _discordLogAction != null;
+
+    public MaxLairBotPhase CurrentPhase
+    {
+        get
+        {
+            lock (_stateLock)
+                return _phase;
+        }
+    }
+
+    public void SetPhase(MaxLairBotPhase phase)
+    {
+        lock (_stateLock)
+        {
+            if (_phase == phase)
+                return;
+
+            _phase = phase;
+            _phaseStartedUtc = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public string GetPhaseDescription()
+    {
+        lock (_stateLock)
+            return GetPhaseDescription(_phase);
+    }
+
+    private static string GetPhaseDescription(MaxLairBotPhase phase) => phase switch
+    {
+        MaxLairBotPhase.LobbyIdle => "Open/idle lobby",
+        MaxLairBotPhase.LobbyRequested => "Waiting in a requested lobby",
+        MaxLairBotPhase.Starting => "Starting adventure",
+        MaxLairBotPhase.Battle1 => "Battle 1/4",
+        MaxLairBotPhase.Battle2 => "Battle 2/4",
+        MaxLairBotPhase.Battle3 => "Battle 3/4",
+        MaxLairBotPhase.Battle4 => "Battle 4/4 (Boss)",
+        MaxLairBotPhase.Rewards => "Finishing rewards",
+        _ => "Idle / between lobbies",
+    };
+
+    public string GetEstimatedWait(int queuePosition)
+    {
+        MaxLairBotPhase phase;
+        int elapsedMin;
+        lock (_stateLock)
+        {
+            phase = _phase;
+            elapsedMin = Math.Max(0, (int)(DateTimeOffset.UtcNow - _phaseStartedUtc).TotalMinutes);
+        }
+
+        var (curMin, curMax, credit) = phase switch
+        {
+            MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle => (1, 3, 0),
+            MaxLairBotPhase.Rewards => (1, 3, 0),
+            MaxLairBotPhase.Battle4 => (2, 5, Math.Min(elapsedMin, 1)),
+            MaxLairBotPhase.Battle3 => (5, 9, Math.Min(elapsedMin, 2)),
+            MaxLairBotPhase.Battle2 => (8, 13, Math.Min(elapsedMin, 2)),
+            MaxLairBotPhase.Battle1 => (11, 18, Math.Min(elapsedMin, 2)),
+            MaxLairBotPhase.Starting => (13, 20, Math.Min(elapsedMin, 2)),
+            MaxLairBotPhase.LobbyRequested => (15, 22, Math.Min(elapsedMin, 2)),
+            _ => (1, 3, 0),
+        };
+
+        curMin = Math.Max(1, curMin - credit);
+        curMax = Math.Max(curMin + 1, curMax - credit);
+
+        var ahead = Math.Max(0, queuePosition - 1);
+        var totalMin = curMin + (ahead * 15);
+        var totalMax = curMax + (ahead * 22);
+
+        if (ahead == 0 && phase is MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle)
+            return "Next up (~1-3 minutes)";
+        if (ahead == 0 && phase == MaxLairBotPhase.Rewards)
+            return "Next up (~1-3 minutes, finishing rewards)";
+        if (phase is MaxLairBotPhase.Idle or MaxLairBotPhase.LobbyIdle)
+            return $"~{totalMin}-{totalMax} minutes";
+
+        return $"~{totalMin}-{totalMax} minutes ({GetPhaseDescription(phase)})";
+    }
 
     public void SetAdventureStartLogger(Func<string, byte[]?, string?, Task> action) => _adventureStartLogAction = action;
     public void SetBattleLogger(Func<int, string, byte[]?, Task> action) => _battleLogAction = action;
@@ -192,7 +288,12 @@ public sealed class MaxLairRaidManager
 
     public void ClearCurrentRaid() => CurrentRaid = null;
 
-    public void SetOnlineStatus(bool online) => _isOnline = online;
+    public void SetOnlineStatus(bool online)
+    {
+        _isOnline = online;
+        if (!online)
+            SetPhase(MaxLairBotPhase.Idle);
+    }
 
     public void ClearQueue()
     {

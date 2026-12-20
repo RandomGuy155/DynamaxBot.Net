@@ -93,9 +93,7 @@ public class MaxLairModule<T> : SlashModuleBase where T : PKM, new()
             raidManager.EnqueueRaid(raid);
 
             var position = raidManager.QueueCount;
-            var estimate = position == 1 && raidManager.CurrentRaid == null
-                ? "Next up (~1-3 minutes)"
-                : $"~{position * 15}-{position * 25} minutes";
+            var estimate = raidManager.GetEstimatedWait(position);
             var speciesName = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
             var imageUrl = GetPokemonImageUrl(requestedSpecies);
 
