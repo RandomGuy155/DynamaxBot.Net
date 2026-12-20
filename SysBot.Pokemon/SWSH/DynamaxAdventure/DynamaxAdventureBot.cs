@@ -453,7 +453,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         {
             Log("Could not reach the Max Lair lobby menu; returning to overworld.");
             if (!isRandomRaid && request != null)
-                await NotifyRequester(request, $"Oops! Something happened. Raid canceled: Could not open the lobby for **{bossDisplay}**.").ConfigureAwait(false);
+                await NotifyRequester(request, $"Oops! Something happened. Adventure canceled: Could not open the lobby for **{bossDisplay}**.").ConfigureAwait(false);
             await ReturnToOverworld(token).ConfigureAwait(false);
             return;
         }
@@ -634,6 +634,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 var excludedStation = isGuestDisplay ? lobbyState.HostStationId : lobbyState.LocalStationId;
                 var joinedDisplay = new List<string>();
                 var addedSelf = false;
+                var checkMark = string.IsNullOrEmpty(Hub.Config.DynamaxAdventure.CustomCheckMark) ? "✅" : Hub.Config.DynamaxAdventure.CustomCheckMark;
                 foreach (var sid in orderedStations)
                 {
                     if (sid != 0 && sid == excludedStation)
@@ -641,17 +642,17 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
 
                     if (isGuestDisplay && lobbyState.LocalStationId != 0 && sid == lobbyState.LocalStationId)
                     {
-                        joinedDisplay.Add(lobbyState.SelfReady ? $"✅ {hostName}" : hostName);
+                        joinedDisplay.Add(lobbyState.SelfReady ? $"{checkMark} {hostName}" : hostName);
                         addedSelf = true;
                     }
                     else if (knownGuests.TryGetValue(sid, out var guestName))
                     {
-                        joinedDisplay.Add(readyGuests.Contains(sid) ? $"✅ {guestName}" : guestName);
+                        joinedDisplay.Add(readyGuests.Contains(sid) ? $"{checkMark} {guestName}" : guestName);
                     }
                 }
 
                 if (isGuestDisplay && !addedSelf)
-                    joinedDisplay.Add(lobbyState.SelfReady ? $"✅ {hostName}" : hostName);
+                    joinedDisplay.Add(lobbyState.SelfReady ? $"{checkMark} {hostName}" : hostName);
 
                 var joinedCount = Math.Max(lobbyState.PlayerCount - 1, joinedDisplay.Count);
                 var updatedShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
@@ -824,7 +825,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         if (!isRandomRaid && request != null)
         {
             var bossDisplay = requestedSpecies == LairSpecies.None ? "Any" : requestedSpecies.ToString();
-            await NotifyRequester(request, $"Raid canceled: No trainer joined the lobby for **{bossDisplay}** in time.").ConfigureAwait(false);
+            await NotifyRequester(request, $"Adventure canceled: No trainer joined the lobby for **{bossDisplay}** in time.").ConfigureAwait(false);
             return;
         }
 

@@ -119,7 +119,7 @@ public sealed class MaxLairDiscordLogger
             embedBuilder.AddField("Host", displayHost, true);
 
         var playersValue = joinedPlayers.Count > 0
-            ? string.Join("\n", joinedPlayers.Select((name, i) => $"Player {i + 1}: {name}"))
+            ? string.Join("\n", joinedPlayers.Select((name, i) => $"{name}"))
             : "None yet";
 
         embedBuilder

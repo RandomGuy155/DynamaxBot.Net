@@ -65,6 +65,9 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Catching"), Description("Ball used to catch the Legendary boss. It is injected automatically so you never run out.")]
     public LairBall BossBall { get; set; } = LairBall.Poke;
 
+    [Category("Embed"), Description("Custom check mark for when a player is ready.")]
+    public string CustomCheckMark { get; set; } = string.Empty;
+
     [Category("Discord"), Description("Discord channel IDs for raid information logs (boss, code, battles, results). Embeds are posted to every channel listed.")]
     public RemoteControlAccessList RaidInfoChannels { get; set; } = new();
 
