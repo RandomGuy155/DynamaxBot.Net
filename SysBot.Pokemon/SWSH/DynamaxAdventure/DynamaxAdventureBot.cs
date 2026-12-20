@@ -516,6 +516,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var loggedGuestMode = false;
         var lastSelfReady = false;
         var lastEffectiveHost = hostName;
+        var hostStartAttempts = 0;
         DateTimeOffset? lastEarlyStartAttempt = null;
         while (lobbyStopwatch.Elapsed.TotalSeconds < 170 && !token.IsCancellationRequested)
         {
@@ -674,9 +675,14 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     consecutiveAllReadyChecks = 0;
                 }
             }
-            else if (lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds)
+            else
             {
-                if (isRandomRaid && lobbyState.PlayerCount <= 1)
+                var fullAndAllReady = lobbyState.PlayerCount >= 4 && lobbyState.AllGuestsReady;
+                var waitElapsed = lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds;
+                var shouldLeaveEmpty = waitElapsed && isRandomRaid && lobbyState.PlayerCount <= 1;
+                var shouldStart = fullAndAllReady || (waitElapsed && lobbyState.AllGuestsReady);
+
+                if (shouldLeaveEmpty)
                 {
                     consecutiveAllReadyChecks = 0;
                     consecutiveEmptyChecks++;
@@ -693,32 +699,69 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                         break;
                     }
                 }
-                else if (lobbyState.AllGuestsReady)
+                else if (shouldStart)
                 {
                     consecutiveEmptyChecks = 0;
-                    if (!lobbyState.SelfReady)
+                    consecutiveAllReadyChecks++;
+                    var canAttempt = lastEarlyStartAttempt == null || (DateTimeOffset.UtcNow - lastEarlyStartAttempt.Value).TotalSeconds >= 5;
+                    if (consecutiveAllReadyChecks >= 2 && canAttempt && hostStartAttempts < 5)
                     {
-                        consecutiveAllReadyChecks++;
-                        var canAttempt = lastEarlyStartAttempt == null || (DateTimeOffset.UtcNow - lastEarlyStartAttempt.Value).TotalSeconds >= 5;
-                        if (consecutiveAllReadyChecks >= 2 && canAttempt)
+                        hostStartAttempts++;
+                        lastEarlyStartAttempt = DateTimeOffset.UtcNow;
+
+                        async Task<bool> IsAdventureStartedAsync()
                         {
-                            var playerNames = string.Join(", ", lobbyState.RemotePlayers.Values);
-                            Log($"All joined players are ready ({playerNames}). Starting raid early...");
-                            lastEarlyStartAttempt = DateTimeOffset.UtcNow;
+                            var rentalCheck = await ReadRentalOnce(token).ConfigureAwait(false);
+                            var hasNewRental = rentalCheck != null && (baselineRental == null || rentalCheck.EncryptionConstant != baselineRental.EncryptionConstant);
+                            return hasNewRental || await IsRaidRunning(token).ConfigureAwait(false);
+                        }
 
-                            await Click(A, 2_500, token).ConfigureAwait(false);
-                            if (lobbyState.PlayerCount < 4)
+                        var playerNames = string.Join(", ", lobbyState.RemotePlayers.Values);
+                        if (!lobbyState.SelfReady)
+                        {
+                            Log(fullAndAllReady
+                                ? $"Lobby is full and all players are ready ({playerNames}). Readying up to start..."
+                                : $"All joined players are ready ({playerNames}). Readying up to start early...");
+                            await Click(A, 1_500, token).ConfigureAwait(false);
+
+                            for (var w = 0; w < 6 && !token.IsCancellationRequested; w++)
                             {
-                                // Fewer than 4 trainers shows a notice and a Yes/No dialog (Yes highlighted).
-                                for (var confirm = 0; confirm < 2 && !token.IsCancellationRequested; confirm++)
+                                if (await IsAdventureStartedAsync().ConfigureAwait(false))
                                 {
-                                    var rentalAfterA = await ReadRentalOnce(token).ConfigureAwait(false);
-                                    var startedAfterA = rentalAfterA != null && (baselineRental == null || rentalAfterA.EncryptionConstant != baselineRental.EncryptionConstant);
-                                    if (startedAfterA || await IsRaidRunning(token).ConfigureAwait(false))
-                                        break;
-
-                                    await Click(A, 2_000, token).ConfigureAwait(false);
+                                    raidStarted = true;
+                                    break;
                                 }
+
+                                lobbyState = await ReadLairLobbyState(token).ConfigureAwait(false);
+                                if (lobbyState.SelfReady)
+                                    break;
+
+                                await Task.Delay(500, token).ConfigureAwait(false);
+                            }
+
+                            if (raidStarted)
+                                break;
+                        }
+
+                        if (lobbyState.SelfReady)
+                        {
+                            if (await IsAdventureStartedAsync().ConfigureAwait(false))
+                            {
+                                raidStarted = true;
+                                break;
+                            }
+
+                            var playersAtStart = lobbyState.PlayerCount;
+                            Log(playersAtStart >= 4
+                                ? $"Host is ready ({playersAtStart}/4). Pressing A to start the adventure..."
+                                : $"Host is ready ({playersAtStart}/4). Pressing A to start and confirm embark...");
+                            await Click(A, 2_000, token).ConfigureAwait(false);
+
+                            if (playersAtStart < 4 && !await IsAdventureStartedAsync().ConfigureAwait(false))
+                            {
+                                // Fewer than 4 trainers shows a Yes/No dialog (Yes highlighted).
+                                Log("Confirming embark with fewer than 4 trainers...");
+                                await Click(A, 2_000, token).ConfigureAwait(false);
                             }
                         }
                     }

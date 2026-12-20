@@ -14,7 +14,7 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Online"), Description("Failsafe: if a raid is still running this many minutes after it started, close and restart the game so the bot can't stay stuck. Set to 0 to disable.")]
     public int RaidTimeLimitMinutes { get; set; } = 40;
 
-    [Category("Online"), Description("Wait this many seconds in a lobby before acting: on idle lobbies with no other players, leave early; on any lobby where all joined players are ready, start the raid early. Set to 0 to disable (wait the full ~3 minutes).")]
+    [Category("Online"), Description("Wait this many seconds in a lobby before acting: on idle lobbies with no other players, leave early; on partial lobbies where all joined players are ready, start early. Full lobbies (4/4) where all players are ready always start immediately. Set to 0 to disable the timer.")]
     public int LobbyWaitSeconds { get; set; } = 90;
 
     [Category("Online"), Description("When enabled, automatically leave idle lobbies where matchmaking placed the bot as a guest instead of the host and move on to the next boss.")]
