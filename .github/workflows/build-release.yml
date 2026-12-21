@@ -1,0 +1,96 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Read version from WinForms project
+        id: version
+        run: |
+          [xml]$proj = Get-Content 'SysBot.Pokemon.WinForms/SysBot.Pokemon.WinForms.csproj'
+          $version = ($proj.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            Write-Error 'Could not find a non-empty <Version> element in SysBot.Pokemon.WinForms/SysBot.Pokemon.WinForms.csproj.'
+            exit 1
+          }
+          $version = $version.Trim()
+          $tag = "v$version"
+          Write-Host "Detected version: $version (tag: $tag)"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Restore solution
+        run: dotnet restore SysBot.NET.slnx
+
+      - name: Build solution
+        run: dotnet build SysBot.NET.slnx -c Release --no-restore
+
+      - name: Publish WinForms (win-x64)
+        run: |
+          dotnet publish SysBot.Pokemon.WinForms/SysBot.Pokemon.WinForms.csproj `
+            -c Release -r win-x64 --self-contained false `
+            -p:PublishSingleFile=true -p:PublishReadyToRun=false `
+            -o publish/winforms-win-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DynamaxBot-${{ steps.version.outputs.tag }}-win-x64
+          path: publish/winforms-win-x64/SysBot.exe
+
+      - name: Create or update GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = "publish/winforms-win-x64/SysBot.exe"
+
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Creating new release $env:TAG at $env:GITHUB_SHA..."
+            gh release create $env:TAG $exe `
+              --target $env:GITHUB_SHA `
+              --title "DynamaxBot.Net $env:TAG" `
+              --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Release $env:TAG already exists; moving tag to $env:GITHUB_SHA and replacing asset..."
+            git tag -f $env:TAG $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin "refs/tags/$env:TAG" --force
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $env:TAG $exe --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
