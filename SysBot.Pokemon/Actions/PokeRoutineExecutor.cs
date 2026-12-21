@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using PKHeX.Core;
+﻿using PKHeX.Core;
 using SysBot.Base;
 
 namespace SysBot.Pokemon;

@@ -1,6 +1,3 @@
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
 using Discord.Interactions;
 using Discord.WebSocket;
 using SysBot.Base;
@@ -10,7 +7,7 @@ namespace SysBot.Pokemon.Discord;
 [Group("log", "Logging commands.")]
 public class LogModule : SudoModuleBase
 {
-    private static readonly Dictionary<ulong, ChannelLogger> Channels=[];
+    private static readonly Dictionary<ulong, ChannelLogger> Channels = [];
     public static void RestoreLogging(DiscordSocketClient discord, DiscordSettings settings)
     {
         int count = 0;

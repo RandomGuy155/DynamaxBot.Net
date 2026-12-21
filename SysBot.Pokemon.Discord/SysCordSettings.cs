@@ -1,5 +1,3 @@
-using System;
-
 namespace SysBot.Pokemon.Discord;
 
 public static class SysCordSettings

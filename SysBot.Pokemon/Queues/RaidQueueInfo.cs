@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using SysBot.Base;
 
 namespace SysBot.Pokemon;
@@ -422,7 +417,7 @@ public sealed class RaidQueueInfo(PokeBotHubConfig config)
         var slots = onlineEstimates.Select(e => (e.Phase, e.Min, e.Max)).ToArray();
         (MaxLairBotPhase Phase, int Min, int Max) assigned = slots[0];
         for (var i = 0; i < pos; i++)
-        {   
+        {
             var bestIdx = 0;
             for (var j = 1; j < slots.Length; j++)
             {

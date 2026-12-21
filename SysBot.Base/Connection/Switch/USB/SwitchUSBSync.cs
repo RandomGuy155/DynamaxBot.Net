@@ -1,4 +1,3 @@
-using System;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static SysBot.Base.SwitchOffsetTypeUtil;
 

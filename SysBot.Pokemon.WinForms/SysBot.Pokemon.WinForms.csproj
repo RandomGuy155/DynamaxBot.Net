@@ -42,15 +42,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="PKHeX.Drawing">
-      <HintPath>deps\PKHeX.Drawing.dll</HintPath>
-    </Reference>
-    <Reference Include="PKHeX.Drawing.PokeSprite">
-      <HintPath>deps\PKHeX.Drawing.PokeSprite.dll</HintPath>
-    </Reference>
-  </ItemGroup>
-
-  <ItemGroup>
     <Compile Update="Properties\Resources.Designer.cs">
       <DesignTime>True</DesignTime>
       <AutoGen>True</AutoGen>

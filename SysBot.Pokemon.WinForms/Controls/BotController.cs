@@ -1,8 +1,4 @@
-using System;
 using System.ComponentModel;
-using System.Drawing;
-using System.Linq;
-using System.Windows.Forms;
 using SysBot.Base;
 
 namespace SysBot.Pokemon.WinForms;
@@ -159,15 +155,15 @@ public partial class BotController : UserControl
             case BotControlCommand.Stop: bot.Stop(); break;
             case BotControlCommand.Resume: bot.Resume(); break;
             case BotControlCommand.Restart:
-            {
-                var prompt = this.Prompt(MessageBoxButtons.YesNo, "Are you sure you want to restart the connection?");
-                if (prompt != DialogResult.Yes)
-                    return;
+                {
+                    var prompt = this.Prompt(MessageBoxButtons.YesNo, "Are you sure you want to restart the connection?");
+                    if (prompt != DialogResult.Yes)
+                        return;
 
-                Runner.InitializeStart();
-                bot.Restart();
-                break;
-            }
+                    Runner.InitializeStart();
+                    bot.Restart();
+                    break;
+                }
             default:
                 this.Alert($"{cmd} is not a command that can be sent to the Bot.");
                 return;

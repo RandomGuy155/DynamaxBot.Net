@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using System.Text;
 using PKHeX.Core;
 using SysBot.Base;
 using static SysBot.Base.SwitchButton;
@@ -76,13 +72,9 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
         }
     }
 
-    public async Task CleanExit(IBotStateSettings settings, CancellationToken token)
+    public async Task CleanExit(CancellationToken token)
     {
-        if (settings.ScreenOff)
-        {
-            Log("Turning on screen.");
-            await SetScreen(ScreenState.On, token).ConfigureAwait(false);
-        }
+        await SetScreen(ScreenState.On, token).ConfigureAwait(false);
         Log("Detaching controllers on routine exit.");
         await DetachController(token).ConfigureAwait(false);
     }

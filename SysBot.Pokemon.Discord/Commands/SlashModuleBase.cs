@@ -1,4 +1,3 @@
-using System;
 using Discord;
 using Discord.Interactions;
 

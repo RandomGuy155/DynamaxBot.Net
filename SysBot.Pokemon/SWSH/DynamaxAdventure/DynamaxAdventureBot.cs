@@ -1,10 +1,5 @@
-﻿using System;
-using System.Buffers.Binary;
-using System.Collections.Generic;
+﻿using System.Buffers.Binary;
 using System.Diagnostics;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using PKHeX.Core;
 using SysBot.Base;
 using static SysBot.Base.SwitchButton;
@@ -20,7 +15,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     private static readonly uint[] PartnerPartyOffsets = [LairPartyP2Offset, LairPartyP3Offset, LairPartyP4Offset];
 
     // 64-bit FNV-1a EventFlag keys for each Max Lair boss's caught flag (from SW/SH 1.3.2).
-    private static readonly IReadOnlyDictionary<LairSpecies, ulong> LairCaughtFlagKeys = new Dictionary<LairSpecies, ulong>
+    private static readonly Dictionary<LairSpecies, ulong> LairCaughtFlagKeys = new()
     {
         [LairSpecies.Zapdos] = 0xDCA344BDF75E5635UL,
         [LairSpecies.Moltres] = 0xDCA341BDF75E511CUL,
@@ -1175,6 +1170,7 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                     var shinyShot = await CaptureScreenshotAsync(token).ConfigureAwait(false);
                     var stats = ShowdownParsing.GetShowdownText(shinyReward);
                     var title = $"Shiny {(Species)shinyReward.Species} found!";
+                    Hub.Config.DynamaxAdventure.AddShiny();
                     var pkData = new byte[shinyReward.SIZE_PARTY];
                     shinyReward.WriteDecryptedDataParty(pkData);
                     await Hub.Queues.LogShinyToDiscordAsync(title, $"```{stats}```", shinyShot, pkData, $"{shinyReward.Species} - {shinyReward.EncryptionConstant:X8}.pk8").ConfigureAwait(false);
@@ -1649,6 +1645,6 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
     public override async Task HardStop()
     {
         await ResetStick(CancellationToken.None).ConfigureAwait(false);
-        await CleanExit(Hub.Config.DynamaxAdventure, CancellationToken.None).ConfigureAwait(false);
+        await CleanExit(CancellationToken.None).ConfigureAwait(false);
     }
 }

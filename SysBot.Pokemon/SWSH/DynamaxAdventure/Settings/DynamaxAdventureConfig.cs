@@ -1,6 +1,4 @@
-using System;
 using System.ComponentModel;
-using System.Threading;
 using PKHeX.Core;
 using SysBot.Base;
 
@@ -86,6 +84,7 @@ public class DynamaxAdventureConfig : IBotStateSettings
     private int _attemptedAdventures;
     private int _wonAdventures;
     private int _lostAdventures;
+    private int _shiniesFound;
 
     [Category("Stats"), Description("Total number of Dynamax Adventures attempted.")]
     public int AttemptedAdventures { get => _attemptedAdventures; set => _attemptedAdventures = value; }
@@ -96,7 +95,11 @@ public class DynamaxAdventureConfig : IBotStateSettings
     [Category("Stats"), Description("Total number of Dynamax Adventures lost or timed out before defeating the boss.")]
     public int LostAdventures { get => _lostAdventures; set => _lostAdventures = value; }
 
+    [Category("Stats"), Description("Total number of shiny Pokémon found during Dynamax Adventures.")]
+    public int ShiniesFound { get => _shiniesFound; set => _shiniesFound = value; }
+
     public int AddAttempt() => Interlocked.Increment(ref _attemptedAdventures);
     public int AddWin() => Interlocked.Increment(ref _wonAdventures);
     public int AddLoss() => Interlocked.Increment(ref _lostAdventures);
+    public int AddShiny() => Interlocked.Increment(ref _shiniesFound);
 }

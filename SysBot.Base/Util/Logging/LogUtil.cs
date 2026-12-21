@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 using NLog;
@@ -46,7 +43,7 @@ public static class LogUtil
 
     public static DateTime LastLogged { get; private set; } = DateTime.Now;
 
-    public static void LogError(string message, [CallerMemberName] string identity ="")
+    public static void LogError(string message, [CallerMemberName] string identity = "")
     {
         Logger.Log(LogLevel.Error, $"{identity} {message}");
         Log(message, identity);

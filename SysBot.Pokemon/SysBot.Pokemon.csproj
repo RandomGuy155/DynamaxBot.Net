@@ -10,13 +10,4 @@
     <EmbeddedResource Include="SWSH\DynamaxAdventure\MoveInfo.json" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Folder Include="deps\" />
-  </ItemGroup>
-  <ItemGroup>
-    <Reference Include="PKHeX.Core.AutoMod">
-      <HintPath>deps\PKHeX.Core.AutoMod.dll</HintPath>
-    </Reference>
-  </ItemGroup>
-
 </Project>

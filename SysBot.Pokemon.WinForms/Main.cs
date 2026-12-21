@@ -1,10 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using PKHeX.Core;
+﻿using PKHeX.Core;
 using SysBot.Base;
 
 namespace SysBot.Pokemon.WinForms;
@@ -32,8 +26,6 @@ public sealed partial class Main : Form
         LoadControls();
         Text = $"{Text}";
         Task.Run(BotMonitor);
-
-        InitUtil.InitializeStubs(Config.Mode, "SysBot", LanguageID.English);
 
         if (Application.IsDarkModeEnabled)
         {
@@ -72,9 +64,7 @@ public sealed partial class Main : Form
                 foreach (var c in FLP_Bots.Controls.OfType<BotController>())
                     c.ReadState();
             }
-#pragma warning disable CA1031
             catch
-#pragma warning restore CA1031
             {
                 // Updating the collection by adding/removing bots will change the iterator
                 // Can try a for-loop or ToArray, but those still don't prevent concurrent mutations of the array.

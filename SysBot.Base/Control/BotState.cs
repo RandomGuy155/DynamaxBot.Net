@@ -1,6 +1,4 @@
-﻿using System;
-
-namespace SysBot.Base;
+﻿namespace SysBot.Base;
 
 /// <summary>
 /// Tracks the state of the bot and what it should execute next.

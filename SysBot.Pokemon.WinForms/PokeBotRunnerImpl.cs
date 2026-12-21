@@ -1,7 +1,4 @@
-﻿using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using PKHeX.Core;
+﻿using PKHeX.Core;
 using SysBot.Pokemon.Discord;
 
 namespace SysBot.Pokemon.WinForms;

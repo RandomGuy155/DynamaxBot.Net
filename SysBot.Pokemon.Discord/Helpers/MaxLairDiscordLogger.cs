@@ -1,9 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Discord;
 using Discord.WebSocket;
 using SysBot.Base;
@@ -13,13 +7,10 @@ namespace SysBot.Pokemon.Discord;
 /// <summary>
 /// Handles Discord raid logging with embeds and images.
 /// </summary>
-public sealed class MaxLairDiscordLogger
+public sealed class MaxLairDiscordLogger(DiscordSocketClient client, DynamaxAdventureConfig config)
 {
-    private static readonly Lock ShinyCountLock = new();
-    private static readonly string ShinyCountPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shiny_count.txt");
-
-    private readonly DiscordSocketClient _client;
-    private readonly DynamaxAdventureConfig _config;
+    private readonly DiscordSocketClient _client = client;
+    private readonly DynamaxAdventureConfig _config = config;
     private readonly Lock _lobbyLock = new();
     private readonly Dictionary<string, ActiveLobbyState> _activeLobbies = new(StringComparer.Ordinal);
 
@@ -41,13 +32,6 @@ public sealed class MaxLairDiscordLogger
         int WonAdventures,
         int LostAdventures);
 
-    public MaxLairDiscordLogger(DiscordSocketClient client, DynamaxAdventureConfig config)
-    {
-        _client = client;
-        _config = config;
-        EnsureShinyCountFile();
-    }
-
     private async Task<List<IMessageChannel>> GetChannelsAsync(RemoteControlAccessList? list)
     {
         if (list is null || list.List.Count == 0)
@@ -66,43 +50,6 @@ public sealed class MaxLairDiscordLogger
                 LogUtil.LogError($"Could not resolve Discord channel {entry.ID} ({entry.Name}).", nameof(MaxLairDiscordLogger));
         }
         return result;
-    }
-
-    private static void EnsureShinyCountFile()
-    {
-        lock (ShinyCountLock)
-        {
-            try
-            {
-                if (!File.Exists(ShinyCountPath))
-                    File.WriteAllText(ShinyCountPath, "0");
-            }
-            catch (Exception ex)
-            {
-                LogUtil.LogError($"Shiny counter file error: {ex.Message}", nameof(MaxLairDiscordLogger));
-            }
-        }
-    }
-
-    private static int IncrementShinyCount()
-    {
-        lock (ShinyCountLock)
-        {
-            var count = 0;
-            try
-            {
-                if (File.Exists(ShinyCountPath) && int.TryParse(File.ReadAllText(ShinyCountPath).Trim(), out var saved))
-                    count = saved;
-                count++;
-                File.WriteAllText(ShinyCountPath, count.ToString());
-            }
-            catch (Exception ex)
-            {
-                LogUtil.LogError($"Shiny counter error: {ex.Message}", nameof(MaxLairDiscordLogger));
-                count++;
-            }
-            return count;
-        }
     }
 
     private static Embed BuildLobbyEmbed(ActiveLobbyEmbed info, int joinedCount, IReadOnlyList<string> joinedPlayers, string? imageAttachmentName, string? hostNameOverride = null)
@@ -352,7 +299,7 @@ public sealed class MaxLairDiscordLogger
     {
         try
         {
-            var totalShinies = IncrementShinyCount();
+            var totalShinies = _config.ShiniesFound;
             var channels = await GetChannelsAsync(_config.ShinyResultsChannels).ConfigureAwait(false);
             if (channels.Count == 0)
                 return;

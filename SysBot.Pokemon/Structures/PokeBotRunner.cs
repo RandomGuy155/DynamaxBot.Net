@@ -1,5 +1,4 @@
-﻿using System.Threading;
-using PKHeX.Core;
+﻿using PKHeX.Core;
 using SysBot.Base;
 
 namespace SysBot.Pokemon;

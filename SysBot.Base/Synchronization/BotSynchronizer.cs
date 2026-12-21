@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Threading;
-
-namespace SysBot.Base;
+﻿namespace SysBot.Base;
 
 public class BotSynchronizer
 {
