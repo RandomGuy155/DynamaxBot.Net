@@ -278,23 +278,24 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
             {
                 var cur = BitConverter.ToUInt64(hdr, 8);
                 playerCount = (int)BitConverter.ToUInt64(hdr, 16);
-                if (playerCount <= 1)
-                    return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false, localStationId, hostStationId);
-
-                var sentinel = smPtr + 0x198;
-                for (int steps = 0; cur >= 0x100000 && cur != sentinel && steps < 8; steps++)
+                if (playerCount > 1)
                 {
-                    var node = await SwitchConnection.ReadBytesAbsoluteAsync(cur, 24, token).ConfigureAwait(false);
-                    if (node.Length < 24)
-                        break;
-                    stationIds.Add(BitConverter.ToUInt64(node, 16));
-                    cur = BitConverter.ToUInt64(node, 8);
+                    var sentinel = smPtr + 0x198;
+                    for (int steps = 0; cur >= 0x100000 && cur != sentinel && steps < 8; steps++)
+                    {
+                        var node = await SwitchConnection.ReadBytesAbsoluteAsync(cur, 24, token).ConfigureAwait(false);
+                        if (node.Length < 24)
+                            break;
+                        stationIds.Add(BitConverter.ToUInt64(node, 16));
+                        cur = BitConverter.ToUInt64(node, 8);
+                    }
                 }
             }
         }
 
+        var (chikaNet, selfReady, timeRemaining, maxTimer) = await ResolveChikaNetAsync(token).ConfigureAwait(false);
         if (playerCount <= 1)
-            return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), false, false, localStationId, hostStationId);
+            return new LairLobbyState(playerCount, stationIds, new Dictionary<ulong, string>(), new Dictionary<ulong, bool>(), selfReady, chikaNet != 0, localStationId, hostStationId, timeRemaining, maxTimer);
 
         var activeStations = new HashSet<ulong>(stationIds);
         var remotePlayers = new Dictionary<ulong, string>();
@@ -326,7 +327,6 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
             }
         }
 
-        var (chikaNet, selfReady) = await ResolveChikaNetAsync(token).ConfigureAwait(false);
         var readyByStation = new Dictionary<ulong, bool>();
         if (chikaNet != 0)
         {
@@ -354,27 +354,27 @@ public abstract class PokeRoutineExecutor8(PokeBotState cfg) : PokeRoutineExecut
             }
         }
 
-        return new LairLobbyState(playerCount, stationIds, remotePlayers, readyByStation, selfReady, chikaNet != 0, localStationId, hostStationId);
+        return new LairLobbyState(playerCount, stationIds, remotePlayers, readyByStation, selfReady, chikaNet != 0, localStationId, hostStationId, timeRemaining, maxTimer);
     }
 
-    private async Task<(ulong ChikaNet, bool SelfReady)> ResolveChikaNetAsync(CancellationToken token)
+    private async Task<(ulong ChikaNet, bool SelfReady, int TimeRemaining, int MaxTimer)> ResolveChikaNetAsync(CancellationToken token)
     {
         var (valid, addr) = await ValidatePointerAll(LairLobbyChikaNetPointer, token).ConfigureAwait(false);
         if (!valid || addr < 0x100000)
-            return (0, false);
+            return (0, false, -1, 0);
 
         var maxTimerBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0xBD0, 4, token).ConfigureAwait(false);
         var timerBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0x70, 4, token).ConfigureAwait(false);
         var selfRdyBytes = await SwitchConnection.ReadBytesAbsoluteAsync(addr + 0xB0, 4, token).ConfigureAwait(false);
         if (maxTimerBytes.Length < 4 || timerBytes.Length < 4 || selfRdyBytes.Length < 4)
-            return (0, false);
+            return (0, false, -1, 0);
 
         var maxTimer = BitConverter.ToUInt32(maxTimerBytes, 0);
         var timer = BitConverter.ToUInt32(timerBytes, 0);
         var selfRdy = BitConverter.ToUInt32(selfRdyBytes, 0);
         return maxTimer is >= 30 and <= 300 && timer <= maxTimer && selfRdy <= 1
-            ? (addr, selfRdy != 0)
-            : (0, false);
+            ? (addr, selfRdy != 0, (int)timer, (int)maxTimer)
+            : (0, false, -1, 0);
     }
 
     private static string DecodeUtf16Z(byte[] raw)
@@ -427,9 +427,13 @@ public readonly record struct LairLobbyState(
     bool SelfReady,
     bool ChikaNetValid,
     ulong LocalStationId = 0,
-    ulong HostStationId = 0)
+    ulong HostStationId = 0,
+    int TimeRemaining = -1,
+    int MaxTimer = 0)
 {
     public bool IsHost => LocalStationId == 0 || HostStationId == 0 || LocalStationId == HostStationId;
+    public bool HasValidTimer => ChikaNetValid && MaxTimer > 0 && TimeRemaining >= 0;
+    public int ElapsedSeconds => HasValidTimer ? Math.Max(0, MaxTimer - TimeRemaining) : -1;
 
     public bool AllGuestsReady
     {

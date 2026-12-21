@@ -142,4 +142,3 @@ public class BotModule<T> : SudoModuleBase where T : PKM, new()
     private static string GetDetailedSummary<TBot>(TBot z) where TBot : PokeRoutineExecutorBase =>
         $"- {z.Connection.Name} | {z.Connection.Label} - {z.Config.CurrentRoutineType} ~ {z.LastTime:hh:mm:ss} | {z.LastLogged}";
 }
-

@@ -503,7 +503,8 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             await NotifyRequester(request, $"I'm waiting for you{trainer}! Your code is **{RaidQueueInfo.FormatRaidCode(raidCode)}**.{ign}").ConfigureAwait(false);
         }
 
-        // Wait up to 170s in the lobby while tracking joins/leaves/ready states, updating the Discord embed, and handling guest mode or host early-leave/early-start.
+        // Wait in the lobby using the live in-game countdown timer (with stopwatch fallback if ChikaNet is unavailable),
+        // tracking joins/leaves/ready states, updating the Discord embed, and handling guest mode or host early-leave/early-start.
         Log(isRandomRaid
             ? (useCode ? $"Waiting in coded lobby ({raidCode})..." : "Waiting in open lobby for players...")
             : $"Waiting for {request?.UserName ?? "player"} to join lobby ({raidCode})...");
@@ -519,8 +520,11 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
         var lastSelfReady = false;
         var lastEffectiveHost = hostName;
         var hostStartAttempts = 0;
+        var sawPositiveTimer = false;
+        int? lastKnownTimer = null;
+        DateTimeOffset lastTimerSeenUtc = default;
         DateTimeOffset? lastEarlyStartAttempt = null;
-        while (lobbyStopwatch.Elapsed.TotalSeconds < 170 && !token.IsCancellationRequested)
+        while (lobbyStopwatch.Elapsed.TotalSeconds < 210 && !token.IsCancellationRequested)
         {
             var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
             var newRental = rentalNow != null && (baselineRental == null || rentalNow.EncryptionConstant != baselineRental.EncryptionConstant);
@@ -541,6 +545,13 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             }
 
             var lobbyState = await ReadLairLobbyState(token).ConfigureAwait(false);
+            if (lobbyState.HasValidTimer)
+            {
+                if (lobbyState.TimeRemaining > 3)
+                    sawPositiveTimer = true;
+                lastKnownTimer = lobbyState.TimeRemaining;
+                lastTimerSeenUtc = DateTimeOffset.UtcNow;
+            }
             var lobbyDisplayChanged = false;
 
             // Track player joins, leaves, and ready-up changes for logging and live lobby embed updates.
@@ -681,7 +692,10 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
             else
             {
                 var fullAndAllReady = lobbyState.PlayerCount >= 4 && lobbyState.AllGuestsReady;
-                var waitElapsed = lobbyWaitSeconds > 0 && lobbyStopwatch.Elapsed.TotalSeconds >= lobbyWaitSeconds;
+                var elapsedLobbySeconds = lobbyState.HasValidTimer && (sawPositiveTimer || lobbyState.TimeRemaining > 3)
+                    ? lobbyState.ElapsedSeconds
+                    : lobbyStopwatch.Elapsed.TotalSeconds;
+                var waitElapsed = lobbyWaitSeconds > 0 && elapsedLobbySeconds >= lobbyWaitSeconds;
                 var shouldLeaveEmpty = waitElapsed && isRandomRaid && lobbyState.PlayerCount <= 1;
                 var shouldStart = fullAndAllReady || (waitElapsed && lobbyState.AllGuestsReady);
 
@@ -776,20 +790,66 @@ public sealed class DynamaxAdventureBot(PokeBotState cfg, PokeRaidHub<PK8> hub) 
                 }
             }
 
+            if (lobbyState.HasValidTimer)
+            {
+                if ((sawPositiveTimer || lobbyStopwatch.Elapsed.TotalSeconds >= 15) &&
+                    (lobbyState.TimeRemaining == 0 || (isHost && lobbyState.PlayerCount <= 1 && lobbyState.TimeRemaining <= 3)))
+                    break;
+            }
+            else if (lastKnownTimer.HasValue)
+            {
+                if (sawPositiveTimer && (lastKnownTimer.Value - (DateTimeOffset.UtcNow - lastTimerSeenUtc).TotalSeconds) <= 0)
+                    break;
+            }
+            else if (lobbyStopwatch.Elapsed.TotalSeconds >= 170)
+            {
+                break;
+            }
+
             await Task.Delay(1_000, token).ConfigureAwait(false);
         }
 
-        // Give the game 15 seconds to load the rental Pokémon; otherwise nobody joined
-        // and the lobby is exited (or reopened without a code in RemakeOpen mode for idle raids).
-
-        var rental = raidStarted ? null : await ReadUntilPresent(RentalMon1, 15_000, 0_500, BoxFormatSlotSize, token).ConfigureAwait(false);
-        if (!raidStarted && rental == null && !await IsRaidRunning(token).ConfigureAwait(false))
+        if (!raidStarted)
         {
-            // With nobody inside, the game waits at zero seconds for a button and one A press sends us back to the overworld.
-            // If players joined, the game moves on by itself and an A press is harmless, so a running raid is never interrupted.
+            var finalLobby = await ReadLairLobbyState(token).ConfigureAwait(false);
+            if (finalLobby.IsHost && finalLobby.PlayerCount <= 1)
+            {
+                Log("No other players in lobby at timeout. Leaving lobby.");
+                if (await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
+                {
+                    await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
+                    return;
+                }
+
+                raidStarted = true;
+            }
+        }
+
+        // Wait up to 15s for a new rental Pokémon (compared against baselineRental), route map, or active raid;
+        // stale RentalMon1 data from the previous adventure must not be treated as a started raid.
+        if (!raidStarted)
+        {
+            for (var i = 0; i < 30 && !token.IsCancellationRequested; i++)
+            {
+                var rentalNow = await ReadRentalOnce(token).ConfigureAwait(false);
+                var newRental = rentalNow != null && (baselineRental == null || rentalNow.EncryptionConstant != baselineRental.EncryptionConstant);
+                if (newRental || await IsOnLairRouteMap(token).ConfigureAwait(false) || await IsRaidRunning(token).ConfigureAwait(false))
+                {
+                    raidStarted = true;
+                    break;
+                }
+
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
+        }
+
+        if (!raidStarted)
+        {
+            // At 0:00 with nobody inside, a single A press dismisses the prompt back to the overworld;
+            // fall back to ExitLobbyToOverworld if we are still sitting in the lobby.
             await Click(A, 1_000, token).ConfigureAwait(false);
 
-            if (await WaitForOverworld(8_000, token).ConfigureAwait(false))
+            if (await WaitForOverworld(4_000, token).ConfigureAwait(false) || await ExitLobbyToOverworld(baselineRental, token).ConfigureAwait(false))
             {
                 await HandleUnjoinedLobbyAsync(requestedSpecies, isRandomRaid, canReopenOpen, request, token).ConfigureAwait(false);
                 return;
